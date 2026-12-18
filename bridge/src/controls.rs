@@ -195,6 +195,23 @@ fn number_in(v: &Json, min: f64, max: f64) -> Result<f64, String> {
     Ok(n)
 }
 
+/// Checks a value against the control's own rules without touching any device, so a bad request
+/// is refused before the headset or the audio engine is involved at all.
+fn validate(c: &Control, v: &Json) -> Result<(), String> {
+    match (&c.src, &c.kind) {
+        (Src::Bool(..) | Src::SleepOn, _) => v.as_bool().map(|_| ()).ok_or_else(|| "expected true or false".to_string()),
+        (Src::Int(..) | Src::Float(..), Kind::Slider { min, max, .. }) => number_in(v, *min, *max).map(|_| ()),
+        (Src::SleepMinutes, _) => number_in(v, 15.0, 60.0).map(|_| ()),
+        (Src::Sidetone, _) => number_in(v, 0.0, 100.0).map(|_| ()),
+        (Src::Name { .. }, _) => plain_name(v.as_str().ok_or("expected a name")?).map(|_| ()),
+        (Src::Eq { .. }, _) => {
+            let bands = v.as_array().filter(|a| a.len() == 10).ok_or("expected 10 EQ values")?;
+            bands.iter().try_for_each(|b| number_in(b, -12.0, 12.0).map(|_| ()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Preset / room names are passed to the DLL as text, so only plain names are accepted.
 fn plain_name(s: &str) -> Result<&str, String> {
     let ok = !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '&' | '.'));
@@ -204,6 +221,11 @@ fn plain_name(s: &str) -> Result<&str, String> {
 impl App {
     pub fn new() -> App {
         App { thx: None, sidetone: None, governor: Governor::new() }
+    }
+
+    /// Lets go of the audio device cleanly (the engine is told to release it) before the process ends.
+    pub fn shutdown(&mut self) {
+        self.thx = None;
     }
 
     /// THX is loaded on first use, so a bridge that is never asked for effects never loads it.
@@ -309,6 +331,7 @@ impl App {
         let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
         let hid = Self::is_hid(c);
         self.governor.admit(c.id, hid)?;
+        validate(c, v)?;
         let applied = if hid { self.set_hid(c, v) } else { self.apply_thx(c, v) };
         self.governor.settled(hid, &applied);
         applied?;
