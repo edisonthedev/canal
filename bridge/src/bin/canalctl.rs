@@ -2,6 +2,8 @@
 //! without the server. The always-running piece is `canal`; this tool is only used on demand.
 #![allow(dead_code)]
 
+#[path = "../gate.rs"]
+mod gate;
 #[path = "../headset.rs"]
 mod headset;
 #[path = "../json.rs"]

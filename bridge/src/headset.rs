@@ -74,6 +74,7 @@ fn permitted(kind: u8, module: u8, body: &[u8]) -> bool {
 
 impl Headset {
     pub fn open() -> Result<Headset, String> {
+        crate::gate::check()?;
         let api = HidApi::new().map_err(|e| format!("HID init failed: {e}"))?;
         let info = api
             .device_list()
