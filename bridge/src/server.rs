@@ -71,9 +71,62 @@ fn make_token() -> Result<String, String> {
     }
 }
 
+#[repr(C)]
+struct SockAddrIn {
+    family: u16,
+    port: u16,
+    addr: [u8; 4],
+    zero: [u8; 8],
+}
+
+#[link(name = "ws2_32")]
+extern "system" {
+    fn WSAStartup(version: u16, data: *mut u8) -> i32;
+    fn socket(family: i32, kind: i32, protocol: i32) -> usize;
+    fn setsockopt(s: usize, level: i32, name: i32, value: *const u8, len: i32) -> i32;
+    fn bind(s: usize, addr: *const SockAddrIn, len: i32) -> i32;
+    fn listen(s: usize, backlog: i32) -> i32;
+    fn closesocket(s: usize) -> i32;
+}
+
+/// Listens on 127.0.0.1 with SO_EXCLUSIVEADDRUSE. Without it, Windows lets another program bind
+/// the same port with SO_REUSEADDR and quietly receive some of our connections, which would let
+/// an impostor pose as the bridge. With it, only one listener can ever own the port.
+fn exclusive_listener(port: u16) -> Result<TcpListener, String> {
+    use std::os::windows::io::{FromRawSocket, RawSocket};
+    const AF_INET: i32 = 2;
+    const SOCK_STREAM: i32 = 1;
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_EXCLUSIVEADDRUSE: i32 = !4; // the complement of SO_REUSEADDR, as winsock defines it
+    let cannot = |why: &str| format!("cannot listen on 127.0.0.1:{port}: {why}");
+    let mut wsa_data = [0u8; 512];
+    // SAFETY: plain winsock calls. The buffer is larger than WSADATA; the socket is either handed
+    // to the TcpListener (which then owns and closes it) or closed here on every failure path.
+    unsafe {
+        if WSAStartup(0x0202, wsa_data.as_mut_ptr()) != 0 {
+            return Err(cannot("network stack unavailable"));
+        }
+        let s = socket(AF_INET, SOCK_STREAM, 6);
+        if s == usize::MAX {
+            return Err(cannot("could not create a socket"));
+        }
+        let on: u32 = 1;
+        let addr = SockAddrIn { family: AF_INET as u16, port: port.to_be(), addr: [127, 0, 0, 1], zero: [0; 8] };
+        if setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &on as *const u32 as *const u8, 4) != 0 {
+            closesocket(s);
+            return Err(cannot("could not lock the port"));
+        }
+        if bind(s, &addr, std::mem::size_of::<SockAddrIn>() as i32) != 0 || listen(s, 16) != 0 {
+            closesocket(s);
+            return Err(cannot("the port is in use (is Canal already running?)"));
+        }
+        Ok(TcpListener::from_raw_socket(s as RawSocket))
+    }
+}
+
 pub fn serve(port: u16) -> Result<(), String> {
     let token = make_token()?;
-    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
+    let listener = exclusive_listener(port)?;
 
     // One worker thread owns every device (HID + THX/COM) and runs jobs one at a time.
     let (tx, rx) = mpsc::channel::<Msg>();
