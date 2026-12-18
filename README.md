@@ -1,73 +1,95 @@
-# HeadsetBridge
+# Canal
 
-A tiny, quiet local bridge that controls a Razer BlackShark V2 Pro (2020, USB `1532:0528`)
-without Razer Synapse. It does one job: expose the headset's settings to a local web app
-through a locked-down `127.0.0.1` API.
+Control a Razer BlackShark V2 Pro from a web page, without Synapse.
 
-> Personal project, not affiliated with or endorsed by Razer. "Razer", "BlackShark" and
-> "THX" are trademarks of their respective owners. No vendor binaries are included.
+Canal is a small program that runs quietly on Windows and makes the headset's settings
+(battery, THX Spatial Audio, EQ, mic effects and the rest) available on a local address that
+only your own machine can reach. A web page talks to Canal. Nothing else does.
 
-## Status
+It exists because Synapse stopped starting here, and once it was clear what Synapse actually
+does, there was no good reason for it to need hundreds of megabytes of background processes.
+Canal does the same job in half a megabyte.
 
-Early but working. All 27 controls have been exercised on real hardware through the
-HTTP API, with read-back verification and restore (see `docs/protocol.md`).
+```mermaid
+flowchart LR
+    page["Web page"] -- "HTTP, 127.0.0.1 only" --> canal
+    subgraph pc ["Your PC"]
+        canal["Canal"]
+        canal -- "USB HID" --> dongle["Headset dongle"]
+        canal -- "Razer's THX library" --> fx["THX effects in Windows audio"]
+    end
+```
 
-| Area | Controls |
+## What it controls
+
+| | |
 | --- | --- |
-| Sound | THX Spatial Audio, volume, mute, Bass Boost, normalization, Voice Clarity, 10-band EQ, 268 presets |
-| Microphone | volume, mute, Vocal Clarity, noise cancel, voice gate, normalization, 10-band EQ, presets |
-| Headset | battery, sidetone, auto power-off |
+| **Sound** | THX Spatial Audio, volume, mute, Bass Boost, normalization, Voice Clarity, 10-band EQ, 268 presets |
+| **Microphone** | volume, mute, Vocal Clarity, noise cancel, voice gate, normalization, 10-band EQ, presets |
+| **Headset** | battery, sidetone, auto power-off |
 
-## Design goals
+All 27 controls have been changed and restored on real hardware, and each change is
+confirmed by reading the value back from the device.
 
-- **Forget it is there.** ~0.5 MB executable, ~1 MB RAM idle (~11 MB once the THX engine
-  is loaded), 0% CPU idle, below-normal priority and Windows EcoQoS. No service, no tray
-  icon, no window, no telemetry, no installer.
-- **One job, small attack surface.** A fixed table of controls with validated ranges is the
-  only thing the API can do. No file, process, or network access is exposed.
-- **Portable core.** Protocol, control table and server are OS-independent; Windows-only
-  pieces (the THX engine) sit behind one module.
+## How small it is
 
-## Layout
-
-```
-bridge/          Rust crate (two binaries)
-  src/main.rs          canal: the quiet background service
-  src/bin/canalctl.rs     canalctl: developer CLI (battery, sleep, sidetone, THX dump)
-  src/headset.rs       HID protocol (battery, sidetone, auto power-off)
-  src/thx.rs           THX engine access through Razer's signed DLL
-  src/controls.rs      data-driven control table + read-back verified setters
-  src/server.rs        locked-down HTTP API
-  src/index.html       built-in test page generated from /api/controls
-docs/                  protocol notes and design records
-env.ps1                activates the project-local toolchain for one shell session
+```mermaid
+xychart-beta
+    title "Memory in use (MB)"
+    x-axis ["Synapse", "Canal with effects", "Canal idle"]
+    y-axis "MB" 0 --> 260
+    bar [250, 11, 1]
 ```
 
-## Build
+The Synapse figure is the rough total of its processes while it is running. The executable is
+about 460 KB. It uses no CPU while idle, runs at below-normal priority with
+Windows' efficiency hint, and has no window, tray icon, service, installer or telemetry. The
+THX library is only loaded the first time an effect is requested.
 
-The toolchain lives entirely inside `toolchain/` (git-ignored, ~1.6 GB). Nothing touches
-PATH or the registry. Install Rust and llvm-mingw there once, then:
+## Quick start
+
+You need the project-local toolchain once (see [development](docs/development.md)), then:
 
 ```powershell
 . .\env.ps1
 cd bridge
 cargo build --release
+.\target\x86_64-pc-windows-gnullvm\release\canal.exe
 ```
 
-## Run
+Open <http://127.0.0.1:47821/> for the built-in test page, which has a control for everything
+above. `canalctl.exe` is a small command-line tool for scripting and debugging.
 
-```powershell
-.\bridge\target\x86_64-pc-windows-gnullvm\release\canal.exe
+The THX controls rely on the THX audio components that Synapse installed. Synapse itself does
+not need to be running.
+
+## Safety
+
+Canal can only change the settings in the table above. It has no code to read microphone
+audio, open files or reach the internet, Windows is told not to let it start programs, and it
+only answers requests that come from the page it serves itself. The headset gets a short allowlist of commands and nothing else. The
+details, including what Canal cannot protect against, are in [security](docs/security.md).
+
+## Repository
+
+```
+bridge/    the Rust service and its command-line tool
+web/       the web app (planned, will be hosted on GitHub Pages)
+docs/      architecture, protocol, security and development notes
+env.ps1    activates the project-local toolchain for one shell session
 ```
 
-Then open <http://127.0.0.1:47821/> for the built-in test page. `canalctl.exe` offers the
-same controls from the command line.
+| Document | What is in it |
+| --- | --- |
+| [Architecture](docs/architecture.md) | how the pieces fit together and what is Windows-specific |
+| [Protocol notes](docs/protocol.md) | the headset's HID protocol and the rules for driving the THX engine |
+| [Security](docs/security.md) | threat model, safeguards and known limits |
+| [Development](docs/development.md) | setup, testing on hardware, branches and commits |
 
-THX controls need the THX components that Synapse installs (the Windows audio drivers and
-Razer's `ThxV3Native` library). Synapse itself does not need to be running.
+## Status
 
-## Security model
+Working and tested on the BlackShark V2 Pro (2020, USB `1532:0528`) on Windows 11. Still to
+come: the web app, a per-app volume mixer, and a Linux backend.
 
-See `docs/security.md` for the threat model. In short: loopback-only bind, Host / Origin /
-Sec-Fetch checks, per-run random token, JSON-only requests with small size and time limits,
-strict value validation, and no way to reach anything outside the control table.
+Canal is a personal project and is not affiliated with or endorsed by Razer. "Razer",
+"BlackShark" and "THX" belong to their owners. No vendor files are included in this repository.
