@@ -212,6 +212,33 @@ fn validate(c: &Control, v: &Json) -> Result<(), String> {
     }
 }
 
+/// Room used when the engine's own room is blank. It is one the engine lists, so it is safe to
+/// pass back, and it is a small, dry room that stays close to the Game Mode preset's.
+const FALLBACK_ROOM: &str = "DryStudio";
+
+/// True when `GetRenderRoom` answered with an empty room name. A reply that cannot be read is
+/// not treated as blank: guessing would mean changing a room that may be fine.
+fn room_is_blank(reply: &str) -> bool {
+    Json::parse(reply).ok().and_then(|j| j.get("name").and_then(Json::as_str).map(str::is_empty)).unwrap_or(false)
+}
+
+/// Whether `FALLBACK_ROOM` appears in the engine's room list reply.
+fn fallback_is_listed(list_reply: &str) -> bool {
+    Json::parse(list_reply).ok().map_or(false, |j| j.get("rooms").and_then(Json::as_array).map_or(false, |a| a.iter().any(|r| r.as_str() == Some(FALLBACK_ROOM))))
+}
+
+/// With a blank room, the engine writes unset memory (room sizes near 1e29) into the audio
+/// driver's configuration every time spatial audio is switched on, and the live effect can then
+/// stop following changes until Windows Audio restarts. Setting a valid room first prevents it.
+/// Best effort: if anything here fails, attaching goes on as before.
+fn repair_blank_room(t: &Thx) {
+    let blank = t.call_string("GetRenderRoom").map_or(false, |r| room_is_blank(&r));
+    if blank && t.call_string("GetRenderRoomList").map_or(false, |l| fallback_is_listed(&l)) {
+        let _ = t.set_string("SetRenderRoom", FALLBACK_ROOM);
+        sleep(Duration::from_millis(300));
+    }
+}
+
 /// Preset / room names are passed to the DLL as text, so only plain names are accepted.
 fn plain_name(s: &str) -> Result<&str, String> {
     let ok = !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '&' | '.'));
@@ -231,7 +258,9 @@ impl App {
     /// THX is loaded on first use, so a bridge that is never asked for effects never loads it.
     fn thx(&mut self) -> Result<&Thx, String> {
         if self.thx.is_none() {
-            self.thx = Some(Thx::open()?);
+            let t = Thx::open()?;
+            repair_blank_room(&t);
+            self.thx = Some(t);
         }
         Ok(self.thx.as_ref().expect("just opened"))
     }
@@ -468,6 +497,27 @@ mod tests {
         assert!(g.admit("sidetone", true).is_ok(), "headset hardware is independent of the engine");
         g.cooldown_until = Some(Instant::now() - Duration::from_secs(1));
         assert!(g.admit("volume", false).is_ok(), "the engine is usable again after the rest period");
+    }
+
+    #[test]
+    fn a_blank_room_is_detected_and_nothing_else_is() {
+        assert!(room_is_blank("{\"name\":\"\",\"result\":true}"));
+        assert!(!room_is_blank("{\"name\":\"DryStudio\",\"result\":true}"));
+        assert!(!room_is_blank("{\"name\":\"Game Default\",\"result\":true}"));
+        // Unreadable or unexpected replies are left alone.
+        assert!(!room_is_blank(""));
+        assert!(!room_is_blank("not json"));
+        assert!(!room_is_blank("{\"result\":true}"));
+        assert!(!room_is_blank("{\"name\":5}"));
+    }
+
+    #[test]
+    fn the_fallback_room_is_only_used_when_the_engine_lists_it() {
+        assert!(fallback_is_listed("{\"result\":true,\"rooms\":[\"Cafe\",\"DryStudio\",\"Hall\"]}"));
+        assert!(!fallback_is_listed("{\"result\":true,\"rooms\":[\"Cafe\",\"Hall\"]}"));
+        assert!(!fallback_is_listed("{\"result\":true,\"rooms\":[]}"));
+        assert!(!fallback_is_listed("{\"result\":true}"));
+        assert!(!fallback_is_listed("garbage"));
     }
 
     #[test]

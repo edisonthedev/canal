@@ -59,7 +59,8 @@ Until then Canal refuses every cross-origin request.
   `Host` and wrong method are each rejected; a port squatter is refused; the 13th request in a
   second is refused; bad requests are answered without touching the device.
 - Process mitigations were read back from Windows for the running process.
-- All 27 controls were changed and restored on hardware and compared with a snapshot.
+- All 27 controls were changed and restored on hardware and compared with a snapshot. This
+  shows the settings round-trip, not that every effect is audible; see the protocol notes.
 
 ## Reporting a problem
 
