@@ -74,7 +74,42 @@ in daily use.
 Add one entry to the `CONTROLS` table in `bridge/src/controls.rs`: an id, a group, a label, the
 kind (toggle, slider, choice or EQ) with its range, and the engine getter and setter. The API
 and the test page pick it up with no other change. Add a unit test if the control has a new
-validation rule.
+validation rule. A new control gets its grace time from its kind (see below); give it a special
+one in `limits()` only if it needs it, as Spatial Audio does.
+
+## Tuning the pacing limits
+
+All the numbers that pace changes live in one table, `bridge/src/tuning.rs`. Each has a default
+and a hard range, and any of them can be adjusted when Canal starts:
+
+```powershell
+canal.exe --tune spatial_ms=1200 --tune switch_ms=400
+```
+
+| Setting | Default | Range | What it paces |
+| --- | --- | --- | --- |
+| `slider_ms` | 80 | 40 - 500 | grace time after an audio slider change (volume, levels) |
+| `eq_ms` | 150 | 60 - 1000 | equalizer bands |
+| `switch_ms` | 500 | 250 - 3000 | switches (bass boost, mute, mic effects) |
+| `spatial_ms` | 800 | 400 - 5000 | THX Spatial Audio, which reloads the room and effect chain |
+| `preset_ms` | 1000 | 600 - 5000 | sound and mic presets |
+| `hid_ms` | 1000 | 600 - 10000 | settings stored in the headset (sidetone, auto power-off) |
+| `eq_reset_ms` | 1000 | 600 - 5000 | the equalizer reset |
+| `switches_per_window` | 8 | 2 - 20 | switches and presets accepted per window, across all controls |
+| `switch_window_s` | 5 | 2 - 30 | length of that window, in seconds |
+| `changes_per_second` | 12 | 4 - 24 | all changes together |
+| `failures_before_rest` | 3 | 2 - 10 | engine failures in a row before it is left alone |
+| `rest_s` | 10 | 5 - 60 | how long it is left alone, in seconds |
+
+The ranges are the safety floor and ceiling. A value outside its range, an unknown name, a
+repeat or anything that is not plain digits makes Canal exit with code 2 instead of starting
+(it has no console, so check `$LASTEXITCODE` when starting it from a terminal). Limits are fixed
+for the life of the process and no request can change them. `GET /api/controls` reports the grace
+time in effect for every control as `settle_ms`.
+
+To tune by feel, restart Canal with different values and try the toggles from the web app. When
+a value settles, change its default in the table; the unit test that pins the defaults will tell
+you which other tests to update.
 
 ## Branches and commits
 
