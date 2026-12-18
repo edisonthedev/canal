@@ -151,6 +151,7 @@ impl Drop for Thx {
 impl Thx {
     /// Loads the DLL and attaches to the BlackShark V2 Pro's audio endpoint.
     pub fn open() -> Result<Thx, String> {
+        crate::gate::check()?;
         // The DLL enumerates audio devices through COM, so the calling thread must have COM
         // initialised (multithreaded, like PowerShell's). S_FALSE / RPC_E_CHANGED_MODE are fine.
         // SAFETY: plain COM init on the current thread with no reserved pointer.

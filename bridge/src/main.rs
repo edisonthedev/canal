@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 mod controls;
+mod gate;
 mod headset;
 mod json;
 mod server;
@@ -78,15 +79,20 @@ fn be_unobtrusive() {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let port = match args.as_slice() {
-        [] => DEFAULT_PORT,
-        [flag, n] if flag == "--port" => match n.parse::<u16>() {
-            Ok(p) if p >= 1024 => p,
+    // --port N        listen on another port (1024 or higher)
+    // --no-device     never open the headset or the THX engine (tests, UI development)
+    let mut port = DEFAULT_PORT;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--port" => match args.next().and_then(|n| n.parse::<u16>().ok()) {
+                Some(p) if p >= 1024 => port = p,
+                _ => return ExitCode::from(2),
+            },
+            "--no-device" => gate::switch_off(),
             _ => return ExitCode::from(2),
-        },
-        _ => return ExitCode::from(2),
-    };
+        }
+    }
     lock_down_process();
     be_unobtrusive();
     match server::serve(port) {

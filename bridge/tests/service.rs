@@ -1,0 +1,635 @@
+//! End-to-end tests: each one starts the real `canal.exe` on its own free port and talks to it
+//! over a socket, the way a browser or an attacker would.
+//!
+//! None of these touch the headset. Every request here is either answered by the server itself
+//! or rejected before any device is involved, so the suite is safe to run while the headset is
+//! in use. Hardware checks live in `scripts/qa.ps1`.
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const EXE: &str = env!("CARGO_BIN_EXE_canal");
+
+struct Response {
+    status: u16,
+    head: String, // lower-cased
+    body: String,
+}
+
+impl Response {
+    fn rejected(&self) -> bool {
+        self.status == 400 || self.body.contains("\"ok\":false")
+    }
+}
+
+fn parse(buf: &[u8]) -> Response {
+    let text = String::from_utf8_lossy(buf).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    Response { status, head: head.to_ascii_lowercase(), body: body.to_string() }
+}
+
+/// Sends raw bytes and reads until the server closes the connection (status 0 = no reply).
+fn exchange(port: u16, request: &[u8]) -> Response {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return parse(b"") };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(8)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(8)));
+    let _ = s.write_all(request);
+    // Tell the server nothing more is coming, so a truncated request is answered or dropped
+    // at once instead of waiting out its read timeout.
+    let _ = s.shutdown(Shutdown::Write);
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    parse(&buf)
+}
+
+fn build(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], port: u16) -> Vec<u8> {
+    let mut out = format!("{method} {path} HTTP/1.1\r\n");
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        out += &format!("Host: 127.0.0.1:{port}\r\n");
+    }
+    for (k, v) in headers {
+        out += &format!("{k}: {v}\r\n");
+    }
+    if !body.is_empty() && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-length")) {
+        out += &format!("Content-Length: {}\r\n", body.len());
+    }
+    out += "\r\n";
+    let mut bytes = out.into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+struct Service {
+    child: Child,
+    port: u16,
+    token: String,
+}
+
+impl Service {
+    fn start() -> Service {
+        let port = free_port();
+        // --no-device: this service cannot open the headset or the THX engine, so nothing a
+        // test sends, valid or not, can ever change a real headset's settings.
+        let child = Command::new(EXE)
+            .args(["--no-device", "--port", &port.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start canal.exe");
+        let mut svc = Service { child, port, token: String::new() };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let r = exchange(port, &build("GET", "/", &[], b"", port));
+            if r.status == 200 {
+                svc.token = r.body.split("const TOKEN = \"").nth(1).and_then(|t| t.split('"').next()).unwrap_or("").to_string();
+                break;
+            }
+            assert!(Instant::now() < deadline, "canal did not start serving");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(svc.token.len(), 32, "token not found in the page");
+        svc
+    }
+
+    fn req(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Response {
+        exchange(self.port, &build(method, path, headers, body, self.port))
+    }
+
+    fn get(&self, path: &str) -> Response {
+        self.req("GET", path, &[], b"")
+    }
+
+    fn post_json(&self, path: &str, body: &str) -> Response {
+        self.req("POST", path, &[("X-Bridge-Token", &self.token), ("Content-Type", "application/json")], body.as_bytes())
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// The service must still be up and still answering after whatever just happened.
+    fn assert_healthy(&mut self, after: &str) {
+        assert!(self.running(), "canal exited after: {after}");
+        let r = self.get("/");
+        assert_eq!(r.status, 200, "page not served after: {after}");
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// ---- smoke ---------------------------------------------------------------------------------
+
+#[test]
+fn serves_the_page_with_security_headers() {
+    let svc = Service::start();
+    let r = svc.get("/");
+    assert_eq!(r.status, 200);
+    assert!(r.head.contains("content-type: text/html"));
+    assert!(r.head.contains("x-content-type-options: nosniff"));
+    assert!(r.head.contains("cache-control: no-store"));
+    assert!(r.head.contains("x-frame-options: deny"));
+    assert!(r.head.contains("content-security-policy: default-src 'none'"));
+    assert!(!r.body.contains("__TOKEN__"), "placeholder left in the page");
+    assert!(!r.body.contains("https://") && !r.body.contains("http://"), "the page must not load anything from elsewhere");
+    assert!(r.head.contains(&format!("content-length: {}", r.body.len())));
+}
+
+#[test]
+fn every_run_gets_a_different_token() {
+    let a = Service::start();
+    let b = Service::start();
+    assert_ne!(a.token, b.token);
+    assert!(a.token.chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+#[test]
+fn a_second_copy_refuses_to_start_on_the_same_port() {
+    let svc = Service::start();
+    let mut second = Command::new(EXE).args(["--no-device", "--port", &svc.port.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(s) = second.try_wait().unwrap() {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "second copy kept running");
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!status.success());
+    assert_eq!(svc.get("/").status, 200, "the first copy must be unaffected");
+}
+
+#[test]
+fn bad_command_lines_are_refused_quickly() {
+    for args in [vec!["--port"], vec!["--port", "80"], vec!["--port", "abc"], vec!["--port", "70000"], vec!["--bogus"], vec!["x", "y", "z"]] {
+        let out = Command::new(EXE).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+        assert_eq!(out.code(), Some(2), "args {args:?}");
+    }
+}
+
+#[test]
+fn quit_stops_the_service_cleanly() {
+    let mut svc = Service::start();
+    let r = svc.post_json("/api/quit", "{}");
+    assert_eq!(r.status, 200);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = svc.child.try_wait().unwrap() {
+            assert!(status.success(), "should exit with success");
+            break;
+        }
+        assert!(Instant::now() < deadline, "service did not stop after /api/quit");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn no_device_mode_really_cannot_reach_the_headset() {
+    // The safety net for every other test here. A perfectly valid request that would change the
+    // volume if a headset were reachable must be refused, and so must every read.
+    let mut svc = Service::start();
+    for body in ["{\"id\":\"volume\",\"value\":1}", "{\"id\":\"mute\",\"value\":true}", "{\"id\":\"sidetone\",\"value\":100}", "{\"id\":\"auto_off_minutes\",\"value\":30}", "{\"id\":\"preset\",\"value\":\"Game Mode\"}", "{\"id\":\"eq\",\"value\":[0,0,0,0,0,0,0,0,0,0]}"] {
+        let r = svc.post_json("/api/set", body);
+        assert!(r.body.contains("\"ok\":false"), "{body} was applied: {}", r.body);
+        // After three refusals in a row the governor also pauses the engine for a few seconds.
+        // Either answer means the request was stopped before any device.
+        assert!(r.body.contains("switched off") || r.body.contains("resting"), "{body}: expected a refusal, got {}", r.body);
+        thread::sleep(Duration::from_millis(1100)); // the headset-setting rate limit is checked first
+    }
+    let tok = svc.token.clone();
+    let battery = svc.req("GET", "/api/battery", &[("X-Bridge-Token", &tok)], b"");
+    assert!(battery.body.contains("switched off") || battery.body.contains("\"error\""), "{}", battery.body);
+    svc.assert_healthy("device-off requests");
+}
+
+// ---- who may call it -----------------------------------------------------------------------
+
+#[test]
+fn the_api_needs_the_right_token() {
+    let mut svc = Service::start();
+    let wrong = "0".repeat(32);
+    let almost = {
+        let mut t = svc.token.clone().into_bytes();
+        let last = t.len() - 1;
+        t[last] = if t[last] == b'0' { b'1' } else { b'0' };
+        String::from_utf8(t).unwrap()
+    };
+    for path in ["/api/controls", "/api/state", "/api/battery"] {
+        for headers in [vec![], vec![("X-Bridge-Token", wrong.as_str())], vec![("X-Bridge-Token", almost.as_str())], vec![("X-Bridge-Token", "")], vec![("X-Bridge-Token", "short")]] {
+            assert_eq!(svc.req("GET", path, &headers, b"").status, 401, "{path} {headers:?}");
+        }
+        // The token is only accepted in the header, never in the address or a cookie.
+        assert_eq!(svc.get(&format!("{path}?token={}", svc.token)).status, 401);
+        assert_eq!(svc.req("GET", path, &[("Cookie", &format!("token={}", svc.token))], b"").status, 401);
+    }
+    for path in ["/api/set", "/api/eq_reset", "/api/quit"] {
+        let r = svc.req("POST", path, &[("Content-Type", "application/json")], b"{\"id\":\"volume\",\"value\":1}");
+        assert_eq!(r.status, 401, "{path}");
+    }
+    svc.assert_healthy("unauthenticated calls, including /api/quit");
+}
+
+#[test]
+fn only_this_server_may_be_addressed() {
+    let mut svc = Service::start();
+    let p = svc.port;
+    for ok in [format!("127.0.0.1:{p}"), format!("localhost:{p}"), format!("LOCALHOST:{p}")] {
+        assert_eq!(svc.req("GET", "/", &[("Host", &ok)], b"").status, 200, "{ok}");
+    }
+    for bad in [
+        format!("127.0.0.1:{}", p.wrapping_add(1)),
+        "127.0.0.1".to_string(),
+        format!("[::1]:{p}"),
+        format!("evil.example:{p}"),
+        format!("127.0.0.1:{p}.evil.example"),
+        format!("127.0.0.1.evil.example:{p}"),
+        format!("127.0.0.1:{p}x"),
+        String::new(),
+    ] {
+        assert_eq!(svc.req("GET", "/", &[("Host", &bad)], b"").status, 421, "Host {bad:?}");
+    }
+    // No Host header at all.
+    assert_eq!(exchange(p, b"GET / HTTP/1.0\r\n\r\n").status, 421);
+    assert_eq!(exchange(p, b"GET / HTTP/1.1\r\n\r\n").status, 421);
+    svc.assert_healthy("host checks");
+}
+
+#[test]
+fn two_host_headers_are_refused() {
+    // A proxy and a server can disagree about which one counts; refusing is the safe answer.
+    let svc = Service::start();
+    let p = svc.port;
+    let ok_then_evil = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nHost: evil.example\r\n\r\n");
+    let evil_then_ok = format!("GET / HTTP/1.1\r\nHost: evil.example\r\nHost: 127.0.0.1:{p}\r\n\r\n");
+    assert_eq!(exchange(p, ok_then_evil.as_bytes()).status, 400);
+    assert_eq!(exchange(p, evil_then_ok.as_bytes()).status, 400);
+}
+
+#[test]
+fn foreign_origins_and_cross_site_fetches_are_refused() {
+    let mut svc = Service::start();
+    let p = svc.port;
+    let tok = svc.token.clone();
+    for ok in [format!("http://127.0.0.1:{p}"), format!("http://localhost:{p}")] {
+        let r = svc.req("GET", "/api/battery", &[("X-Bridge-Token", &tok), ("Origin", &ok), ("Sec-Fetch-Site", "same-origin")], b"");
+        assert_ne!(r.status, 403, "{ok}");
+        assert_ne!(r.status, 401, "{ok}");
+    }
+    for bad in ["null", "http://evil.example", "https://127.0.0.1", &format!("https://127.0.0.1:{p}"), &format!("http://127.0.0.1:{}", p.wrapping_add(1)), &format!("http://127.0.0.1:{p}.evil.example"), "file://"] {
+        assert_eq!(svc.req("GET", "/", &[("Origin", bad)], b"").status, 403, "Origin {bad:?}");
+    }
+    for site in ["cross-site", "same-site", "bogus", ""] {
+        assert_eq!(svc.req("GET", "/", &[("Sec-Fetch-Site", site)], b"").status, 403, "Sec-Fetch-Site {site:?}");
+    }
+    for site in ["same-origin", "none"] {
+        assert_eq!(svc.req("GET", "/", &[("Sec-Fetch-Site", site)], b"").status, 200, "Sec-Fetch-Site {site}");
+    }
+    svc.assert_healthy("origin checks");
+}
+
+#[test]
+fn nothing_ever_grants_cross_origin_access() {
+    let mut svc = Service::start();
+    let tok = svc.token.clone();
+    let probes = [
+        svc.req("OPTIONS", "/api/set", &[("Origin", "http://evil.example"), ("Access-Control-Request-Method", "POST")], b""),
+        svc.req("OPTIONS", "/", &[], b""),
+        svc.req("GET", "/", &[], b""),
+        svc.req("GET", "/api/battery", &[("X-Bridge-Token", &tok)], b""),
+        svc.req("GET", "/nope", &[], b""),
+        svc.req("GET", "/api/state", &[], b""),
+    ];
+    for r in &probes {
+        assert!(!r.head.contains("access-control-"), "CORS header on a {} response", r.status);
+        assert!(!r.head.contains("\r\nserver:") && !r.head.contains("\nserver:"), "server banner leaked");
+    }
+    assert_eq!(probes[0].status, 403, "a preflight from a foreign origin must fail");
+    svc.assert_healthy("CORS probes");
+}
+
+#[test]
+fn only_the_expected_methods_work() {
+    let mut svc = Service::start();
+    let tok = svc.token.clone();
+    for m in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TRACE", "CONNECT", "get", "GeT", "PROPFIND", "X"] {
+        let r = svc.req(m, "/", &[], b"");
+        assert!(r.status == 405 || r.status == 400, "{m} / -> {}", r.status);
+    }
+    for m in ["PUT", "DELETE", "PATCH", "HEAD", "TRACE"] {
+        for path in ["/api/set", "/api/state", "/api/quit"] {
+            let r = svc.req(m, path, &[("X-Bridge-Token", &tok)], b"");
+            assert!(r.status == 405 || r.status == 400, "{m} {path} -> {}", r.status);
+        }
+    }
+    assert_eq!(svc.req("GET", "/api/set", &[("X-Bridge-Token", &tok)], b"").status, 405, "reading /api/set is not allowed");
+    svc.assert_healthy("odd methods");
+}
+
+#[test]
+fn odd_paths_find_nothing() {
+    let mut svc = Service::start();
+    let tok = svc.token.clone();
+    for path in ["//", "/./", "/index.html", "/%2e%2e/", "/%2E%2E%2Fapi%2Fstate", "/api", "/api/", "/API/state", "/api/state/", "/api/state%00", "/api/../", "/api/state/..", "/\\", "/%00", "/a/b/c/d", "/robots.txt", "/.git/config", "/..%5c..%5cwindows%5cwin.ini"] {
+        let r = svc.req("GET", path, &[("X-Bridge-Token", &tok)], b"");
+        assert!(r.status == 404 || r.status == 400 || r.status == 405, "GET {path} -> {}", r.status);
+    }
+    let long = format!("/{}", "a".repeat(9000));
+    let r = svc.get(&long);
+    assert!(matches!(r.status, 400 | 413 | 404 | 0), "9 KB path -> {}", r.status);
+    // Absolute-form request targets are not served.
+    assert_eq!(exchange(svc.port, format!("GET http://evil.example/ HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", svc.port).as_bytes()).status, 400);
+    assert_eq!(svc.get("/favicon.ico").status, 204);
+    svc.assert_healthy("odd paths");
+}
+
+// ---- malformed and hostile requests --------------------------------------------------------
+
+#[test]
+fn garbage_does_not_hurt_it() {
+    let mut svc = Service::start();
+    let p = svc.port;
+    let mut cases: Vec<Vec<u8>> = vec![
+        b"".to_vec(),
+        b"\r\n\r\n".to_vec(),
+        b"\n\n".to_vec(),
+        b"GET\r\n\r\n".to_vec(),
+        b"GET /\r\n\r\n".to_vec(),
+        b"GET / \r\n\r\n".to_vec(),
+        b"GET / HTTP/2\r\nHost: x\r\n\r\n".to_vec(),
+        b"GET / HTTP/1.1\nHost: 127.0.0.1\n\n".to_vec(),
+        b"\x00\x00\x00\x00".to_vec(),
+        b"\xff\xfe\xfd\xfc\xfb".to_vec(),
+        b"GET / HTTP/1.1\r\nHost\r\n\r\n".to_vec(),
+        b"GET / HTTP/1.1\r\n: nothing\r\n\r\n".to_vec(),
+        b"GET /\x00 HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(),
+        b"POST /api/set HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n\xff\xfe\xfd\xfc\xfb".to_vec(),
+        b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX: \xff\xfe\r\n\r\n".to_vec(),
+        format!("GET / HTTP/1.1\r\n{}\r\n\r\n", "X-Pad: aaaaaaaaaaaaaaaa\r\n".repeat(600)).into_bytes(), // headers far over 8 KB
+        format!("GET /{} HTTP/1.1\r\nHost: x\r\n\r\n", "a".repeat(20_000)).into_bytes(),
+        vec![b'A'; 50_000],
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n").into_bytes(), // pipelined
+    ];
+    // A few hundred deterministic random byte strings as well.
+    let mut x: u64 = 0x1234_5678_9ABC_DEF1;
+    for _ in 0..200 {
+        let mut v = Vec::new();
+        for _ in 0..(x % 300) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            v.push(x as u8);
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        cases.push(v);
+    }
+    for (i, c) in cases.iter().enumerate() {
+        let r = exchange(p, c);
+        assert!(r.status != 200 || c.starts_with(b"GET / HTTP/1.1\r\nHost: 127.0.0.1"), "case {i} was answered with 200");
+        assert!(r.status < 500, "case {i} produced a server error {}", r.status);
+        assert!(svc.running(), "canal died on case {i}: {:?}", String::from_utf8_lossy(&c[..c.len().min(60)]));
+    }
+    svc.assert_healthy("garbage requests");
+}
+
+#[test]
+fn body_and_length_rules_hold() {
+    let mut svc = Service::start();
+    let tok = svc.token.clone();
+    let h = [("X-Bridge-Token", tok.as_str()), ("Content-Type", "application/json")];
+    // Exactly at the limit is read (and judged on its content); one byte over is refused.
+    let core = "{\"id\":\"nope\",\"value\":0}";
+    let at_limit = format!("{core}{}", " ".repeat(4096 - core.len()));
+    assert_eq!(at_limit.len(), 4096);
+    let r = svc.req("POST", "/api/set", &h, at_limit.as_bytes());
+    assert_eq!(r.status, 200);
+    assert!(r.rejected());
+    assert_eq!(svc.req("POST", "/api/set", &h, format!("{at_limit} ").as_bytes()).status, 413);
+    for cl in ["99999999999999999999", "-1", "abc", "1e3", "0x10", "5, 5", " ", "4097"] {
+        let r = exchange(svc.port, &build("POST", "/api/set", &[("X-Bridge-Token", &tok), ("Content-Type", "application/json"), ("Content-Length", cl)], b"{}", svc.port));
+        assert!(r.status == 400 || r.status == 413 || r.status == 408 || r.status == 0, "Content-Length {cl:?} -> {}", r.status);
+    }
+    // Two Content-Length headers are a smuggling classic.
+    let dup = format!("POST /api/set HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Bridge-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 40\r\n\r\n{{}}", svc.port);
+    assert_eq!(exchange(svc.port, dup.as_bytes()).status, 400);
+    // Chunked bodies are not supported and must not be half-read.
+    let chunked = format!("POST /api/set HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Bridge-Token: {tok}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{{}}\r\n0\r\n\r\n", svc.port);
+    assert_eq!(exchange(svc.port, chunked.as_bytes()).status, 400);
+    svc.assert_healthy("length rules");
+}
+
+#[test]
+fn a_body_that_never_arrives_does_not_hang_the_server() {
+    let mut svc = Service::start();
+    let tok = svc.token.clone();
+    let started = Instant::now();
+    // Promises 100 bytes, sends 10, then waits.
+    let mut s = TcpStream::connect(("127.0.0.1", svc.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let head = format!("POST /api/set HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Bridge-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n0123456789", svc.port);
+    s.write_all(head.as_bytes()).unwrap();
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    assert!(started.elapsed() < Duration::from_secs(8), "server held the connection for {:?}", started.elapsed());
+    svc.assert_healthy("stalled body");
+}
+
+#[test]
+fn json_content_type_is_enforced() {
+    let mut svc = Service::start();
+    let tok = svc.token.clone();
+    for ct in ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data", "application/jsonp", "application/json-patch+json", "application/xjson", ""] {
+        let headers: Vec<(&str, &str)> = if ct.is_empty() { vec![("X-Bridge-Token", &tok)] } else { vec![("X-Bridge-Token", &tok), ("Content-Type", ct)] };
+        assert_eq!(svc.req("POST", "/api/set", &headers, b"{\"id\":\"nope\",\"value\":1}").status, 400, "Content-Type {ct:?}");
+    }
+    for ct in ["application/json", "Application/JSON", "application/json; charset=utf-8"] {
+        let r = svc.req("POST", "/api/set", &[("X-Bridge-Token", &tok), ("Content-Type", ct)], b"{\"id\":\"nope\",\"value\":1}");
+        assert_eq!(r.status, 200, "Content-Type {ct:?}");
+    }
+    svc.assert_healthy("content types");
+}
+
+#[test]
+fn bad_json_and_bad_fields_are_all_refused() {
+    let mut svc = Service::start();
+    let deep = "[".repeat(3000);
+    let bodies = [
+        "", "{", "}", "[]", "null", "true", "\"x\"", "12", "{}", "{\"id\":1}", "{\"id\":null}", "{\"id\":[]}", "{\"id\":\"volume\"}", "{\"value\":1}",
+        "{\"id\":\"nope\",\"value\":1}", "{\"id\":\"\",\"value\":1}", "{\"id\":\"../../etc\",\"value\":1}", "{\"id\":\"volume\\u0000\",\"value\":1}",
+        "{\"id\":\"volume\",\"value\":1}garbage", "{\"id\":\"volume\",\"value\":1,}", "{'id':'volume'}", "{\"id\":\"volume\",\"value\":NaN}",
+        "{\"id\":\"volume\",\"value\":Infinity}", "{\"id\":\"volume\",\"value\":1e999}", "{\"id\":\"volume\",\"value\":-1e999}",
+        &deep, "{\"id\":\"eq\",\"value\":[1,2,3]}", "{\"id\":\"eq\",\"value\":\"x\"}", "{\"id\":\"preset\",\"value\":\"../../x\"}", "{\"id\":\"preset\",\"value\":[1]}",
+    ];
+    for (i, b) in bodies.iter().enumerate() {
+        let r = svc.post_json("/api/set", b);
+        assert!(r.rejected(), "body {i} {b:?} was not refused: {} {}", r.status, r.body);
+        assert!(r.status < 500);
+        assert!(svc.running(), "canal died on body {i}");
+        if i % 10 == 9 {
+            thread::sleep(Duration::from_millis(1100)); // stay under the change-rate limit
+        }
+    }
+    for body in ["", "{}", "{\"id\":5}", "{\"id\":\"volume\"}", "{\"id\":\"nope\"}"] {
+        assert!(svc.post_json("/api/eq_reset", body).rejected(), "eq_reset {body:?}");
+    }
+    svc.assert_healthy("malformed json");
+}
+
+#[test]
+fn out_of_range_values_never_reach_the_engine() {
+    let mut svc = Service::start();
+    // A fresh service has not loaded the THX engine yet. Loading it takes seconds, so a quick
+    // refusal shows the value was checked first, without touching the audio device.
+    let t = Instant::now();
+    let r = svc.post_json("/api/set", "{\"id\":\"volume\",\"value\":999}");
+    let took = t.elapsed();
+    assert!(r.body.contains("\"ok\":false"), "{}", r.body);
+    assert!(r.body.contains("between"), "expected a range message, got {}", r.body);
+    assert!(took < Duration::from_millis(1200), "refusing a bad value took {took:?}: the engine was probably loaded first");
+    svc.assert_healthy("out of range value");
+}
+
+// ---- load and abuse of the connection handling ---------------------------------------------
+
+#[test]
+fn many_clients_at_once_all_get_answers() {
+    let mut svc = Service::start();
+    let (port, tok) = (svc.port, svc.token.clone());
+    let workers: Vec<_> = (0..6)
+        .map(|n| {
+            let tok = tok.clone();
+            thread::spawn(move || {
+                let mut bad = 0;
+                for i in 0..150 {
+                    let r = if i % 2 == 0 { exchange(port, &build("GET", "/", &[], b"", port)) } else { exchange(port, &build("GET", "/api/state", &[("X-Bridge-Token", &format!("{n}{tok}"))], b"", port)) };
+                    let want = if i % 2 == 0 { 200 } else { 401 };
+                    if r.status != want {
+                        bad += 1;
+                    }
+                }
+                bad
+            })
+        })
+        .collect();
+    let failures: i32 = workers.into_iter().map(|w| w.join().unwrap()).sum();
+    assert_eq!(failures, 0, "some requests were answered wrongly or dropped");
+    svc.assert_healthy("900 parallel requests");
+}
+
+#[test]
+fn connections_that_open_and_vanish_are_harmless() {
+    let mut svc = Service::start();
+    for i in 0..600 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", svc.port)) {
+            match i % 4 {
+                0 => {}
+                1 => {
+                    let _ = s.write_all(b"GET / HT");
+                }
+                2 => {
+                    let _ = s.write_all(b"POST /api/set HTTP/1.1\r\nContent-Length: 50\r\n\r\n{");
+                }
+                _ => {
+                    let _ = s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+                    let _ = s.shutdown(Shutdown::Both);
+                }
+            }
+        }
+    }
+    thread::sleep(Duration::from_millis(500));
+    svc.assert_healthy("600 abandoned connections");
+}
+
+#[test]
+fn idle_connection_flood_does_not_lock_it_up() {
+    let mut svc = Service::start();
+    let held: Vec<TcpStream> = (0..60).filter_map(|_| TcpStream::connect(("127.0.0.1", svc.port)).ok()).collect();
+    assert!(svc.running());
+    // The idle sockets hold the connection slots until their read timeout. After that the
+    // service must answer again without being restarted.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if svc.get("/").status == 200 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still not answering 12 s after an idle flood");
+        thread::sleep(Duration::from_millis(250));
+    }
+    drop(held);
+    svc.assert_healthy("idle flood");
+}
+
+#[test]
+fn a_slow_drip_client_is_cut_off() {
+    // Slowloris: a client that sends one byte at a time, fast enough never to hit the per-read
+    // timeout, must not be able to keep a connection slot for ever.
+    let mut svc = Service::start();
+    let port = svc.port;
+    let started = Instant::now();
+    let dripper = thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_nodelay(true).ok();
+        for b in b"GET / HTTP/1.1\r\nHost: 127.0.0.1:1\r\nX-Slow: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+            if s.write_all(&[*b]).is_err() {
+                return started.elapsed(); // the server hung up on us
+            }
+            thread::sleep(Duration::from_millis(250));
+            if started.elapsed() > Duration::from_secs(25) {
+                break;
+            }
+        }
+        started.elapsed()
+    });
+    let held_for = dripper.join().unwrap();
+    assert!(held_for < Duration::from_secs(12), "a one-byte-at-a-time client held a connection for {held_for:?}");
+    svc.assert_healthy("slow drip");
+}
+
+#[test]
+fn eight_slow_clients_do_not_starve_a_real_one_for_long() {
+    let mut svc = Service::start();
+    let port = svc.port;
+    let drippers: Vec<_> = (0..8)
+        .map(|_| {
+            thread::spawn(move || {
+                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let t = Instant::now();
+                while t.elapsed() < Duration::from_secs(14) {
+                    if s.write_all(b"X").is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(300));
+                }
+            })
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(500));
+    let deadline = Instant::now() + Duration::from_secs(14);
+    let mut served = false;
+    while Instant::now() < deadline {
+        if svc.get("/").status == 200 {
+            served = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+    for d in drippers {
+        let _ = d.join();
+    }
+    assert!(served, "a real client was never served while 8 slow clients held the slots");
+    svc.assert_healthy("8 slow clients");
+}

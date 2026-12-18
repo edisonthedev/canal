@@ -17,12 +17,18 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
-use std::{thread, time::Duration};
+use std::{thread, time::Duration, time::Instant};
 
 const INDEX: &str = include_str!("index.html");
 const MAX_HEADER: usize = 8 * 1024;
 const MAX_BODY: usize = 4 * 1024;
 const MAX_CONNECTIONS: usize = 8;
+/// A whole request (headers and body) must arrive within this long. The per-read timeout alone
+/// is not enough: a client sending one byte every couple of seconds would never trip it.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// Headers that must appear at most once. Two copies are how request-smuggling tricks start.
+const SINGLE_HEADERS: [&str; 8] = ["host", "origin", "content-length", "content-type", "transfer-encoding", "x-bridge-token", "sec-fetch-site", "authorization"];
 
 enum Job {
     Controls,
@@ -30,6 +36,7 @@ enum Job {
     Battery,
     Set(String, Json),
     ResetEq(String),
+    Shutdown,
 }
 
 struct Msg {
@@ -141,6 +148,10 @@ pub fn serve(port: u16) -> Result<(), String> {
                     Job::Battery => app.battery_json(),
                     Job::Set(id, v) => reply(app.set(&id, &v)),
                     Job::ResetEq(id) => reply(app.reset_eq(&id)),
+                    Job::Shutdown => {
+                        app.shutdown();
+                        "{\"ok\":true}".to_string()
+                    }
                 };
                 let _ = msg.reply.send(out);
             }
@@ -191,7 +202,14 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Gives the next read whatever is left of the request's time budget (at most READ_TIMEOUT).
+fn arm(s: &TcpStream, started: Instant) -> Result<(), u16> {
+    let left = REQUEST_DEADLINE.checked_sub(started.elapsed()).filter(|d| !d.is_zero()).ok_or(408u16)?;
+    s.set_read_timeout(Some(left.min(READ_TIMEOUT))).map_err(|_| 408u16)
+}
+
 fn read_request(s: &mut TcpStream) -> Result<Request, u16> {
+    let started = Instant::now();
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let end = loop {
@@ -201,6 +219,7 @@ fn read_request(s: &mut TcpStream) -> Result<Request, u16> {
         if buf.len() > MAX_HEADER {
             return Err(413);
         }
+        arm(s, started)?;
         let n = s.read(&mut chunk).map_err(|_| 408u16)?;
         if n == 0 {
             return Err(400);
@@ -222,11 +241,16 @@ fn read_request(s: &mut TcpStream) -> Result<Request, u16> {
         headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
     }
     let mut req = Request { method, path, headers, body: Vec::new() };
+    if SINGLE_HEADERS.iter().any(|name| req.headers.iter().filter(|(k, _)| k == name).count() > 1) {
+        return Err(400);
+    }
     if req.header("transfer-encoding").is_some() {
         return Err(400);
     }
     let len: usize = match req.header("content-length") {
-        Some(v) => v.parse().map_err(|_| 400u16)?,
+        // Digits only: no sign, no spaces, no lists. A number too big to parse is "too large".
+        Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => v.parse().map_err(|_| 413u16)?,
+        Some(_) => return Err(400),
         None => 0,
     };
     if len > MAX_BODY {
@@ -234,6 +258,7 @@ fn read_request(s: &mut TcpStream) -> Result<Request, u16> {
     }
     let mut body = buf[end..].to_vec();
     while body.len() < len {
+        arm(s, started)?;
         let n = s.read(&mut chunk).map_err(|_| 408u16)?;
         if n == 0 {
             return Err(400);
@@ -271,6 +296,12 @@ fn send(s: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) {
     let _ = s.write_all(body);
     let _ = s.flush();
     let _ = s.shutdown(Shutdown::Both);
+}
+
+/// True only for the JSON media type itself (parameters such as charset are fine). A prefix
+/// match would also accept things like "application/jsonp".
+fn is_json(content_type: &str) -> bool {
+    content_type.split(';').next().map_or(false, |m| m.trim().eq_ignore_ascii_case("application/json"))
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -326,11 +357,13 @@ fn handle(mut s: TcpStream, ctx: &Ctx) {
         ("GET", "/api/state") => send(&mut s, 200, json_type, ask(ctx, Job::State).as_bytes()),
         ("GET", "/api/battery") => send(&mut s, 200, json_type, ask(ctx, Job::Battery).as_bytes()),
         ("POST", "/api/set") | ("POST", "/api/eq_reset") | ("POST", "/api/quit") => {
-            if !req.header("content-type").map_or(false, |t| t.to_ascii_lowercase().starts_with("application/json")) {
+            if !req.header("content-type").map_or(false, is_json) {
                 return send(&mut s, 400, json_type, b"{\"ok\":false,\"error\":\"content-type must be application/json\"}");
             }
             if req.path == "/api/quit" {
-                send(&mut s, 200, json_type, b"{\"ok\":true}");
+                // Let go of the audio device first, then confirm, then end the process.
+                let answer = ask(ctx, Job::Shutdown);
+                send(&mut s, 200, json_type, answer.as_bytes());
                 std::process::exit(0);
             }
             let parsed = std::str::from_utf8(&req.body).map_err(|_| "body is not UTF-8".to_string()).and_then(Json::parse);
