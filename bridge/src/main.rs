@@ -5,7 +5,8 @@
 //! Synapse does not need to be running. Headset hardware goes over HID; THX effects go through
 //! Razer's installed THX DLL, loaded only when an effect is first requested.
 //!
-//! Start it with `canal` (optionally `--port N`). A second copy exits straight away because
+//! Start it with `canal` (optionally `--port N`, and `--tune name=value` to adjust a pacing
+//! limit within its safe range, see tuning.rs). A second copy exits straight away because
 //! the port is taken. Stop it from the test page ("Quit bridge") or by ending the process.
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]
@@ -16,6 +17,7 @@ mod headset;
 mod json;
 mod server;
 mod thx;
+mod tuning;
 
 use std::ffi::c_void;
 use std::process::ExitCode;
@@ -81,7 +83,9 @@ fn be_unobtrusive() {
 fn main() -> ExitCode {
     // --port N        listen on another port (1024 or higher)
     // --no-device     never open the headset or the THX engine (tests, UI development)
+    // --tune name=value  adjust one pacing limit within its safe range (see tuning.rs); repeatable
     let mut port = DEFAULT_PORT;
+    let mut tuning = tuning::Tuning::standard();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -90,9 +94,14 @@ fn main() -> ExitCode {
                 _ => return ExitCode::from(2),
             },
             "--no-device" => gate::switch_off(),
+            "--tune" => match args.next().map(|spec| tuning.apply(&spec)) {
+                Some(Ok(())) => {}
+                _ => return ExitCode::from(2),
+            },
             _ => return ExitCode::from(2),
         }
     }
+    tuning::init(tuning);
     lock_down_process();
     be_unobtrusive();
     match server::serve(port) {
