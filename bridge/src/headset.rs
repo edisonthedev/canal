@@ -56,6 +56,22 @@ pub struct Headset {
     dev: HidDevice,
 }
 
+/// The complete list of frames this program may send to the headset, with value limits.
+///
+/// Reads: battery and the auto power-off register. Writes: auto power-off (on/off flag and a
+/// period of 15-60 minutes) and sidetone (firmware level 192-238). There is deliberately no
+/// firmware, pairing, reset or generic "write register" path.
+fn permitted(kind: u8, module: u8, body: &[u8]) -> bool {
+    match (kind, module, body) {
+        (KIND_READ, MODULE_POWER, [REG_BATTERY | REG_SILENCE]) => true,
+        (KIND_WRITE, MODULE_POWER, [REG_SILENCE, enabled, lo, hi]) => {
+            *enabled <= 1 && (900..=3600).contains(&u16::from_le_bytes([*lo, *hi]))
+        }
+        (KIND_WRITE, MODULE_MIC, [0x01, 0x04, 0x00, level]) => (192..=238).contains(level),
+        _ => false,
+    }
+}
+
 impl Headset {
     pub fn open() -> Result<Headset, String> {
         let api = HidApi::new().map_err(|e| format!("HID init failed: {e}"))?;
@@ -68,6 +84,11 @@ impl Headset {
     }
 
     fn send(&self, kind: u8, module: u8, body: &[u8]) -> Result<(), String> {
+        if !permitted(kind, module, body) {
+            // Every frame to the headset passes through here, so this is the one place that decides
+            // what can ever reach the hardware. Nothing outside the list below is ever sent.
+            return Err("blocked: command is not on the headset allowlist".into());
+        }
         let mut req = [0u8; REPORT_LEN];
         req[..3].copy_from_slice(&[0xFF, 0x0A, 0x00]);
         req[3..7].copy_from_slice(&[kind, 0x04, module, 0xF1]);
@@ -168,5 +189,50 @@ impl Headset {
             lines.push(r[..24].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
         }
         Ok(lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_only_the_known_reads() {
+        assert!(permitted(KIND_READ, MODULE_POWER, &[REG_BATTERY]));
+        assert!(permitted(KIND_READ, MODULE_POWER, &[REG_SILENCE]));
+        assert!(!permitted(KIND_READ, MODULE_POWER, &[0x42]));
+        assert!(!permitted(KIND_READ, 0x01, &[REG_BATTERY]));
+        assert!(!permitted(KIND_READ, MODULE_POWER, &[REG_BATTERY, 0x00]));
+    }
+
+    #[test]
+    fn auto_off_writes_are_range_checked() {
+        let ok = |on: u8, secs: u16| {
+            let b = secs.to_le_bytes();
+            permitted(KIND_WRITE, MODULE_POWER, &[REG_SILENCE, on, b[0], b[1]])
+        };
+        assert!(ok(1, 900) && ok(0, 3600) && ok(1, 1800));
+        assert!(!ok(1, 899) && !ok(1, 3601) && !ok(2, 900) && !ok(1, 0));
+    }
+
+    #[test]
+    fn sidetone_writes_are_range_checked() {
+        assert!(permitted(KIND_WRITE, MODULE_MIC, &[0x01, 0x04, 0x00, 192]));
+        assert!(permitted(KIND_WRITE, MODULE_MIC, &[0x01, 0x04, 0x00, 238]));
+        assert!(!permitted(KIND_WRITE, MODULE_MIC, &[0x01, 0x04, 0x00, 191]));
+        assert!(!permitted(KIND_WRITE, MODULE_MIC, &[0x01, 0x04, 0x00, 239]));
+        assert!(!permitted(KIND_WRITE, MODULE_MIC, &[0x02, 0x04, 0x00, 200]));
+    }
+
+    #[test]
+    fn nothing_else_can_be_written() {
+        for module in 0..=0xFFu8 {
+            for reg in 0..=0xFFu8 {
+                let body = [reg, 1, 0x84, 0x03];
+                let known = module == MODULE_POWER && reg == REG_SILENCE;
+                assert_eq!(permitted(KIND_WRITE, module, &body), known, "module {module:#x} reg {reg:#x}");
+            }
+        }
+        assert!(!permitted(0x00, MODULE_POWER, &[REG_BATTERY]));
     }
 }
