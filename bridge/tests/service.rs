@@ -75,11 +75,17 @@ struct Service {
 
 impl Service {
     fn start() -> Service {
+        Service::start_with(&[])
+    }
+
+    /// Starts a service with extra command-line arguments (for example `--tune` settings).
+    fn start_with(extra: &[&str]) -> Service {
         let port = free_port();
         // --no-device: this service cannot open the headset or the THX engine, so nothing a
         // test sends, valid or not, can ever change a real headset's settings.
         let child = Command::new(EXE)
             .args(["--no-device", "--port", &port.to_string()])
+            .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -174,7 +180,13 @@ fn a_second_copy_refuses_to_start_on_the_same_port() {
 
 #[test]
 fn bad_command_lines_are_refused_quickly() {
-    for args in [vec!["--port"], vec!["--port", "80"], vec!["--port", "abc"], vec!["--port", "70000"], vec!["--bogus"], vec!["x", "y", "z"]] {
+    for args in [
+        vec!["--port"], vec!["--port", "80"], vec!["--port", "abc"], vec!["--port", "70000"], vec!["--bogus"], vec!["x", "y", "z"],
+        // Tuning: a missing value, an unknown name, values outside the safe range, a repeat, and junk.
+        vec!["--tune"], vec!["--tune", "slider_ms"], vec!["--tune", "nope=1"], vec!["--tune", "slider_ms=0"], vec!["--tune", "slider_ms=39"],
+        vec!["--tune", "hid_ms=1"], vec!["--tune", "spatial_ms=399"], vec!["--tune", "changes_per_second=25"], vec!["--tune", "changes_per_second=0"],
+        vec!["--tune", "slider_ms=100", "--tune", "slider_ms=100"], vec!["--tune", "slider_ms=-5"], vec!["--tune", "slider_ms=1e2"],
+    ] {
         let out = Command::new(EXE).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
         assert_eq!(out.code(), Some(2), "args {args:?}");
     }
@@ -216,6 +228,48 @@ fn no_device_mode_really_cannot_reach_the_headset() {
 }
 
 // ---- pacing --------------------------------------------------------------------------------
+
+/// Reads `settle_ms` for one control out of the /api/controls reply (a flat JSON array).
+fn settle_ms_of(svc: &Service, id: &str) -> u64 {
+    let tok = svc.token.clone();
+    let body = svc.req("GET", "/api/controls", &[("X-Bridge-Token", &tok)], b"").body;
+    let at = body.find(&format!("\"id\":\"{id}\"")).unwrap_or_else(|| panic!("{id} not in {body}"));
+    let tail = &body[at..];
+    let end = tail.find('}').unwrap();
+    tail[..end].split("\"settle_ms\":").nth(1).and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("no settle_ms for {id} in {}", &tail[..end]))
+}
+
+#[test]
+fn tuning_changes_what_is_in_effect_and_nothing_else() {
+    // Defaults first, then a copy started with some values adjusted within their ranges.
+    let plain = Service::start();
+    assert_eq!(settle_ms_of(&plain, "spatial"), 800);
+    assert_eq!(settle_ms_of(&plain, "bass_boost"), 500);
+    assert_eq!(settle_ms_of(&plain, "volume"), 80);
+    let mut tuned = Service::start_with(&["--tune", "spatial_ms=1500", "--tune", "switch_ms=300", "--tune", "slider_ms=100"]);
+    assert_eq!(settle_ms_of(&tuned, "spatial"), 1500);
+    assert_eq!(settle_ms_of(&tuned, "bass_boost"), 300);
+    assert_eq!(settle_ms_of(&tuned, "volume"), 100);
+    assert_eq!(settle_ms_of(&tuned, "preset"), 1000, "untouched values keep their defaults");
+    // The tuned value is the one enforced, not just reported.
+    let first = tuned.post_json("/api/set", "{\"id\":\"spatial\",\"value\":true}");
+    assert!(first.body.contains("switched off"), "{}", first.body);
+    thread::sleep(Duration::from_millis(900)); // past the default 800 ms, inside the tuned 1500 ms
+    let early = tuned.post_json("/api/set", "{\"id\":\"spatial\",\"value\":false}");
+    assert_eq!(early.status, 429, "{}", early.body);
+    tuned.assert_healthy("tuned limits");
+}
+
+#[test]
+fn nothing_a_client_can_send_changes_the_limits() {
+    let mut svc = Service::start();
+    for (path, body) in [("/api/tune", "{\"spatial_ms\":400}"), ("/api/limits", "{}"), ("/api/set", "{\"id\":\"spatial_ms\",\"value\":400}"), ("/api/set", "{\"id\":\"tune\",\"value\":\"spatial_ms=400\"}")] {
+        let r = svc.post_json(path, body);
+        assert!(r.status == 404 || r.rejected(), "{path} {body}: {} {}", r.status, r.body);
+    }
+    assert_eq!(settle_ms_of(&svc, "spatial"), 800, "limits are fixed at start-up");
+    svc.assert_healthy("limits are not reachable");
+}
 
 #[test]
 fn a_control_is_not_touched_again_until_it_has_settled() {

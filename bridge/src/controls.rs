@@ -8,19 +8,14 @@
 use crate::headset::{self, Headset};
 use crate::json::{self, Json};
 use crate::thx::Thx;
+use crate::tuning;
 use std::collections::VecDeque;
 use std::{thread::sleep, time::Duration, time::Instant};
 
-/// Most changes accepted in any one second, across all controls.
-const MAX_CHANGES_PER_SECOND: usize = 12;
-/// Switches and presets reload parts of the audio chain. Across all controls, at most this many
-/// are accepted in any window of `DISCRETE_WINDOW`. Sliders do not count; they are paced by their
-/// own short grace time instead.
-const MAX_SWITCHES_PER_WINDOW: usize = 8;
-const DISCRETE_WINDOW: Duration = Duration::from_secs(5);
-/// After this many engine failures in a row the THX engine is left alone for a while.
-const FAILURES_BEFORE_COOLDOWN: u8 = 3;
-const COOLDOWN: Duration = Duration::from_secs(10);
+// Every pacing number (grace times, the per-second cap, the switch budget, the engine rest) lives
+// in `tuning.rs`, with its safe range. Switches and presets reload parts of the audio chain, so
+// they share a budget across all controls; sliders do not count against it and are paced by their
+// own short grace time instead.
 
 /// Why a request was not carried out. `retry_after_ms` is only set for a throttle, meaning the
 /// same request would be accepted after that long; a request that is wrong or that failed has none.
@@ -60,24 +55,27 @@ struct Limits {
 }
 
 fn limits(c: &Control) -> Limits {
+    let t = tuning::get();
     let hid = App::is_hid(c);
-    let ms = if hid {
-        1000 // written to the headset's own memory
+    let settle = if hid {
+        t.hid() // written to the headset's own memory
     } else if c.id == "spatial" {
-        800 // reloads the room and the whole effect chain
+        t.spatial() // reloads the room and the whole effect chain
     } else {
         match c.kind {
-            Kind::Choice => 1000, // presets reload the effect chain (mic presets also reset the mic EQ)
-            Kind::Toggle => 500,
-            Kind::Eq => 150,
-            Kind::Slider { .. } => 80,
+            Kind::Choice => t.preset(),
+            Kind::Toggle => t.switch(),
+            Kind::Eq => t.eq(),
+            Kind::Slider { .. } => t.slider(),
         }
     };
-    Limits { settle: Duration::from_millis(ms), discrete: !hid && matches!(c.kind, Kind::Toggle | Kind::Choice), hid }
+    Limits { settle, discrete: !hid && matches!(c.kind, Kind::Toggle | Kind::Choice), hid }
 }
 
 /// The equalizer reset is a heavier operation than a single band change, so it has its own pace.
-const EQ_RESET: Limits = Limits { settle: Duration::from_millis(1000), discrete: true, hid: false };
+fn eq_reset_limits() -> Limits {
+    Limits { settle: tuning::get().eq_reset(), discrete: true, hid: false }
+}
 
 /// Protects the headset and the Windows audio stack from a runaway or hostile client. It never
 /// changes what a request means; it only refuses to go faster than the hardware should be driven.
@@ -99,6 +97,7 @@ impl Governor {
     /// Decides whether a change may go ahead right now.
     fn admit(&mut self, id: &'static str, l: Limits) -> Result<(), Fail> {
         let now = Instant::now();
+        let t = tuning::get();
         if !l.hid {
             if let Some(until) = self.cooldown_until {
                 if now < until {
@@ -117,17 +116,18 @@ impl Governor {
         while self.recent.front().map_or(false, |t| now.duration_since(*t) > Duration::from_secs(1)) {
             self.recent.pop_front();
         }
-        if self.recent.len() >= MAX_CHANGES_PER_SECOND {
+        if self.recent.len() >= t.changes_per_second() {
             let oldest = *self.recent.front().expect("not empty");
             return Err(wait("too many changes per second, slow down", Duration::from_secs(1).saturating_sub(now.duration_since(oldest))));
         }
         if l.discrete {
-            while self.switches.front().map_or(false, |t| now.duration_since(*t) > DISCRETE_WINDOW) {
+            let window = t.switch_window();
+            while self.switches.front().map_or(false, |at| now.duration_since(*at) > window) {
                 self.switches.pop_front();
             }
-            if self.switches.len() >= MAX_SWITCHES_PER_WINDOW {
+            if self.switches.len() >= t.switches_per_window() {
                 let oldest = *self.switches.front().expect("not empty");
-                return Err(wait("too many switches in a short time, slow down", DISCRETE_WINDOW.saturating_sub(now.duration_since(oldest))));
+                return Err(wait("too many switches in a short time, slow down", window.saturating_sub(now.duration_since(oldest))));
             }
             self.switches.push_back(now);
         }
@@ -147,8 +147,9 @@ impl Governor {
             Err(e) if is_input_error(e) => {}
             Err(_) => {
                 self.failures += 1;
-                if self.failures >= FAILURES_BEFORE_COOLDOWN {
-                    self.cooldown_until = Some(Instant::now() + COOLDOWN);
+                let t = tuning::get();
+                if self.failures >= t.failures_before_rest() {
+                    self.cooldown_until = Some(Instant::now() + t.rest());
                 }
             }
         }
@@ -461,7 +462,7 @@ impl App {
     pub fn reset_eq(&mut self, id: &str) -> Result<String, Fail> {
         let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
         let Src::Eq { reset: Some(f), .. } = &c.src else { return Err("this equalizer has no reset".into()) };
-        self.governor.admit("eq_reset", EQ_RESET)?;
+        self.governor.admit("eq_reset", eq_reset_limits())?;
         let done = self.thx().and_then(|t| t.call_bool(f)).and_then(|ok| if ok { Ok(()) } else { Err("the THX engine rejected the reset".to_string()) });
         self.governor.settled(false, &done);
         done?;
@@ -564,7 +565,7 @@ mod tests {
     #[test]
     fn caps_changes_per_second() {
         let mut g = Governor::new();
-        for &id in &IDS[..MAX_CHANGES_PER_SECOND] {
+        for &id in &IDS[..tuning::get().changes_per_second()] {
             assert!(g.admit(id, lim(0, false, false)).is_ok());
         }
         let refused = g.admit(IDS[12], lim(0, false, false)).unwrap_err();
@@ -612,7 +613,7 @@ mod tests {
     #[test]
     fn switches_and_presets_share_a_budget_but_sliders_do_not() {
         let mut g = Governor::new();
-        for &id in &IDS[..MAX_SWITCHES_PER_WINDOW] {
+        for &id in &IDS[..tuning::get().switches_per_window()] {
             assert!(g.admit(id, lim(0, true, false)).is_ok());
         }
         let refused = g.admit(IDS[8], lim(0, true, false)).unwrap_err();
@@ -638,7 +639,7 @@ mod tests {
             g.settled(false, &Err("value must be between 0 and 100".into()));
         }
         assert!(g.admit("volume", lim(0, false, false)).is_ok(), "bad input must not trip the cool-down");
-        for _ in 0..FAILURES_BEFORE_COOLDOWN {
+        for _ in 0..tuning::get().failures_before_rest() {
             g.settled(false, &Err("DeviceInitialize failed".into()));
         }
         let resting = g.admit("volume", lim(0, false, false)).unwrap_err();
