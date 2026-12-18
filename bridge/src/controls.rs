@@ -5,7 +5,7 @@
 //! DLL are initialised on that thread). Nothing is polled in the background: every call is the
 //! direct result of a request.
 
-use crate::headset::Headset;
+use crate::headset::{self, Headset};
 use crate::json::{self, Json};
 use crate::thx::Thx;
 use std::collections::VecDeque;
@@ -412,8 +412,11 @@ impl App {
         let mut errors = Vec::new();
         // Attach to the THX engine once; if that fails, every THX control reports the same reason.
         let thx_ready = self.thx().map(|_| ());
+        // Ask the headset once. When it is off, each read waits over a second for a reply that
+        // never comes, so a second read would only repeat the wait.
+        let battery = self.battery_json();
         // The two auto-off controls share one register: read it once for both.
-        let sleep_reg = Headset::open().and_then(|h| h.sleep());
+        let sleep_reg = if battery.contains(headset::NO_REPLY) { Err(headset::NO_REPLY.to_string()) } else { Headset::open().and_then(|h| h.sleep()) };
         for c in CONTROLS {
             let result = match (&c.src, &thx_ready) {
                 (Src::SleepOn, _) => sleep_reg.clone().map(|s| s.0.to_string()),
@@ -426,7 +429,7 @@ impl App {
                 Err(e) => errors.push(format!("{}:{}", json::quote(c.id), json::quote(&e))),
             }
         }
-        format!("{{\"battery\":{},\"values\":{{{}}},\"errors\":{{{}}}}}", self.battery_json(), values.join(","), errors.join(","))
+        format!("{{\"battery\":{battery},\"values\":{{{}}},\"errors\":{{{}}}}}", values.join(","), errors.join(","))
     }
 }
 
