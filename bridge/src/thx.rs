@@ -15,10 +15,99 @@ use std::{env, fs, mem, thread::sleep, time::Duration};
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
-    fn SetDllDirectoryW(path: *const u16) -> i32;
     fn GetLastError() -> u32;
+}
+
+/// Search only the library's own folder (for its dependencies) and System32; never the current
+/// directory, PATH or the application folder.
+const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x100;
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+
+#[repr(C)]
+struct Guid {
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    d4: [u8; 8],
+}
+
+/// WINTRUST_ACTION_GENERIC_VERIFY_V2: ordinary Authenticode verification.
+const GENERIC_VERIFY_V2: Guid = Guid { d1: 0x00AA_C56B, d2: 0xCD44, d3: 0x11D0, d4: [0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE] };
+
+#[repr(C)]
+struct WintrustFileInfo {
+    size: u32,
+    path: *const u16,
+    file: *mut c_void,
+    known_subject: *const Guid,
+}
+
+#[repr(C)]
+struct WintrustData {
+    size: u32,
+    policy_data: *mut c_void,
+    sip_data: *mut c_void,
+    ui_choice: u32,
+    revocation_checks: u32,
+    union_choice: u32,
+    file: *const WintrustFileInfo,
+    state_action: u32,
+    state: *mut c_void,
+    url: *const u16,
+    prov_flags: u32,
+    ui_context: u32,
+    signature_settings: *mut c_void,
+}
+
+#[link(name = "wintrust")]
+extern "system" {
+    fn WinVerifyTrust(window: *mut c_void, action: *const Guid, data: *mut WintrustData) -> i32;
+}
+
+/// Refuses a library whose Authenticode signature is missing, broken or not from a trusted
+/// publisher. This stops a swapped-in or corrupted file from being loaded into the bridge.
+/// Revocation is not checked online: the bridge never makes network requests.
+fn verify_signed(path: &Path) -> Result<(), String> {
+    const WTD_UI_NONE: u32 = 2;
+    const WTD_REVOKE_NONE: u32 = 0;
+    const WTD_CHOICE_FILE: u32 = 1;
+    const WTD_STATEACTION_VERIFY: u32 = 1;
+    const WTD_STATEACTION_CLOSE: u32 = 2;
+    const WTD_REVOCATION_CHECK_NONE: u32 = 0x10;
+    const WTD_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x1000;
+    let path_w = wide(path);
+    let file = WintrustFileInfo { size: mem::size_of::<WintrustFileInfo>() as u32, path: path_w.as_ptr(), file: std::ptr::null_mut(), known_subject: std::ptr::null() };
+    let mut data = WintrustData {
+        size: mem::size_of::<WintrustData>() as u32,
+        policy_data: std::ptr::null_mut(),
+        sip_data: std::ptr::null_mut(),
+        ui_choice: WTD_UI_NONE,
+        revocation_checks: WTD_REVOKE_NONE,
+        union_choice: WTD_CHOICE_FILE,
+        file: &file,
+        state_action: WTD_STATEACTION_VERIFY,
+        state: std::ptr::null_mut(),
+        url: std::ptr::null(),
+        prov_flags: WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL,
+        ui_context: 0,
+        signature_settings: std::ptr::null_mut(),
+    };
+    let invalid_handle = -1isize as *mut c_void; // INVALID_HANDLE_VALUE: no window, never prompt
+    // SAFETY: both structs are fully initialised and outlive the calls; the second call releases
+    // the state allocated by the first, as the API requires.
+    let status = unsafe {
+        let status = WinVerifyTrust(invalid_handle, &GENERIC_VERIFY_V2, &mut data);
+        data.state_action = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(invalid_handle, &GENERIC_VERIFY_V2, &mut data);
+        status
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("refusing to load {}: its digital signature is not valid (trust status {:#x})", path.display(), status as u32))
+    }
 }
 
 #[link(name = "ole32")]
@@ -67,12 +156,9 @@ impl Thx {
         // SAFETY: plain COM init on the current thread with no reserved pointer.
         unsafe { CoInitializeEx(std::ptr::null_mut(), 0) };
         let dll = find_dll()?;
-        let dir = dll.parent().ok_or("bad DLL path")?;
-        // SAFETY: plain Win32 loader calls with NUL-terminated wide strings that outlive the calls.
-        let lib = unsafe {
-            SetDllDirectoryW(wide(dir).as_ptr());
-            LoadLibraryW(wide(&dll).as_ptr())
-        };
+        verify_signed(&dll)?;
+        // SAFETY: plain Win32 loader call with a NUL-terminated absolute path that outlives it.
+        let lib = unsafe { LoadLibraryExW(wide(&dll).as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if lib.is_null() {
             return Err(format!("could not load {} (Win32 error {})", dll.display(), unsafe { GetLastError() }));
         }
@@ -199,5 +285,23 @@ impl Thx {
         let f: extern "C" fn(*const c_char, *const c_char) -> u8 = self.sym(name)?;
         let c = CString::new(v).map_err(|_| "text contains a NUL byte")?;
         Ok(f(self.id.as_ptr(), c.as_ptr()) != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unsigned_file_is_refused() {
+        // The test executable itself is not signed, so it must not pass the trust check.
+        let me = env::current_exe().expect("test exe path");
+        let err = verify_signed(&me).expect_err("unsigned file must be refused");
+        assert!(err.contains("signature is not valid"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_file_is_refused() {
+        assert!(verify_signed(Path::new(r"C:\definitely\not\here.dll")).is_err());
     }
 }
