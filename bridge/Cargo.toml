@@ -1,5 +1,5 @@
 [package]
-name = "bsbridge"
+name = "canal"
 version = "0.1.0"
 edition = "2021"
 description = "Tiny local bridge for the Razer BlackShark V2 Pro (2020, 1532:0528): no services, no account, no telemetry."

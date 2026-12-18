@@ -1,11 +1,11 @@
-//! bsbridge: the quiet local bridge for the Razer BlackShark V2 Pro (2020), USB 1532:0528.
+//! canal: the quiet local bridge for the Razer BlackShark V2 Pro (2020), USB 1532:0528.
 //!
 //! One job: let a local web page (or any local tool) control the headset over a locked-down
 //! 127.0.0.1 HTTP API. No window, no tray icon, no logging, no files, no background polling, and
 //! Synapse does not need to be running. Headset hardware goes over HID; THX effects go through
 //! Razer's installed THX DLL, loaded only when an effect is first requested.
 //!
-//! Start it with `bsbridge` (optionally `--port N`). A second copy exits straight away because
+//! Start it with `canal` (optionally `--port N`). A second copy exits straight away because
 //! the port is taken. Stop it from the test page ("Quit bridge") or by ending the process.
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]

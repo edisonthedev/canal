@@ -31,9 +31,9 @@ HTTP API, with read-back verification and restore (see `docs/protocol.md`).
 ## Layout
 
 ```
-src/bsbridge/          Rust crate (two binaries)
-  src/main.rs          bsbridge: the quiet background service
-  src/bin/bsctl.rs     bsctl: developer CLI (battery, sleep, sidetone, THX dump)
+bridge/          Rust crate (two binaries)
+  src/main.rs          canal: the quiet background service
+  src/bin/canalctl.rs     canalctl: developer CLI (battery, sleep, sidetone, THX dump)
   src/headset.rs       HID protocol (battery, sidetone, auto power-off)
   src/thx.rs           THX engine access through Razer's signed DLL
   src/controls.rs      data-driven control table + read-back verified setters
@@ -50,17 +50,17 @@ PATH or the registry. Install Rust and llvm-mingw there once, then:
 
 ```powershell
 . .\env.ps1
-cd src\bsbridge
+cd bridge
 cargo build --release
 ```
 
 ## Run
 
 ```powershell
-.\src\bsbridge\target\x86_64-pc-windows-gnullvm\release\bsbridge.exe
+.\bridge\target\x86_64-pc-windows-gnullvm\release\canal.exe
 ```
 
-Then open <http://127.0.0.1:47821/> for the built-in test page. `bsctl.exe` offers the
+Then open <http://127.0.0.1:47821/> for the built-in test page. `canalctl.exe` offers the
 same controls from the command line.
 
 THX controls need the THX components that Synapse installs (the Windows audio drivers and
