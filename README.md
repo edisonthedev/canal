@@ -29,7 +29,11 @@ flowchart LR
 | **Headset** | battery, sidetone, auto power-off |
 
 All 27 controls have been changed and restored on real hardware, and each change is
-confirmed by reading the value back from the device.
+confirmed by reading the value back from the device. Reading a value back proves the engine
+accepted it, not that the sound changed, so the effects were also checked by ear: switching
+THX Spatial Audio, Bass Boost and Sound Normalization through Canal while music played changed
+the audio. Which of the three was which was not separated out. Sidetone is written but cannot
+be read back.
 
 ## How small it is
 

@@ -44,9 +44,19 @@ Calling rules, all learned the hard way:
    rule 5.
 7. Strings returned by the library must be freed with the library's own `FreeMalloc`.
 8. The `GetRenderRoom` value `Game Default` is not in the room list (it comes from the
-   preset file), so rooms are not exposed as a control.
+   preset file), so rooms are not exposed as a control. Never pass `Game Default` back.
 9. Selecting a mic preset replaces the mic EQ gains with that preset's defaults. Set the
    preset first, then the gains.
+10. **A blank room is dangerous.** If `GetRenderRoom` returns `""`, switching spatial audio on
+    makes the library write unset memory (room sizes around 1e29) into the audio driver's
+    configuration, and the live effect can stop following changes until Windows Audio is
+    restarted. Canal checks the room when it attaches and, if it is blank, sets `DryStudio`
+    (a listed room) before anything else. The configuration is the JSON value
+    `{d5e8f0ab-4de6-4d91-ab21-68868dda6a4a},6` under the endpoint's `Properties` key in
+    `HKLM\...\MMDevices\Audio\Render\{id}`; its `sequenceNumber` goes up with every commit.
+    It is a quick way to see whether a call reached the driver, and what room it carries.
+11. **A read-back is not proof of sound.** The library reports its own stored value. Check
+    audio changes by ear, or by comparing that configuration before and after.
 
 Value formats: render volume `0-100`; mic volume uses `GetCaptureVolumeBySystem` (`0-100`;
 the plain `GetCaptureVolume` is on a different scale); voice gate level is a float in dB.
@@ -54,4 +64,9 @@ the plain `GetCaptureVolume` is on a different scale); voice gate level is a flo
 ## 3. Verification record
 
 All 27 controls were changed and restored through the HTTP API on hardware, compared against
-a snapshot taken beforehand. THX Spatial Audio and sidetone were confirmed by ear.
+a snapshot taken beforehand. That checks the library's stored values only (see rule 11).
+
+By ear: sidetone, THX Spatial Audio (through the library directly), and, through Canal, a
+run of spatial, Bass Boost and Sound Normalization changes that audibly altered the music.
+The three were not told apart. During testing Synapse was also used as a control: its
+spatial toggle writes the same driver configuration Canal does.
