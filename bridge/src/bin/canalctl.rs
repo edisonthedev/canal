@@ -1,5 +1,5 @@
-//! bsctl: command-line helper for the headset. Handy for scripting and for checking a feature
-//! without the server. The always-running piece is `bsbridge`; this tool is only used on demand.
+//! canalctl: command-line helper for the headset. Handy for scripting and for checking a feature
+//! without the server. The always-running piece is `canal`; this tool is only used on demand.
 #![allow(dead_code)]
 
 #[path = "../headset.rs"]
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "bsctl 0.2  (command-line helper; the quiet background piece is bsbridge)\n\nUSAGE:\n  bsctl battery [--json]      battery / charge state\n  bsctl sleep [off|15-60]     show / set auto power-off (minutes)\n  bsctl sidetone <0-100|off>  mic monitoring level\n  bsctl thx dump              read every THX setting (read-only)\n  bsctl probe <fd ...>        developer tool: send one read command, print raw replies"
+                "canalctl 0.2  (command-line helper; the quiet background piece is canal)\n\nUSAGE:\n  canalctl battery [--json]      battery / charge state\n  canalctl sleep [off|15-60]     show / set auto power-off (minutes)\n  canalctl sidetone <0-100|off>  mic monitoring level\n  canalctl thx dump              read every THX setting (read-only)\n  canalctl probe <fd ...>        developer tool: send one read command, print raw replies"
             );
             return ExitCode::from(2);
         }

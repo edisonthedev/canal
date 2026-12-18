@@ -180,7 +180,7 @@ impl Thx {
         // Passed as a full 32-bit 0 or 1, not a lone byte: on x64 the unused upper bits of a
         // 1-byte argument are undefined, and a callee that reads the whole register would then
         // see a stray bit and turn "off" into "on". (Found the hard way: only the optimised
-        // bsbridge build misbehaved, and only for `false`.)
+        // canal build misbehaved, and only for `false`.)
         let f: extern "C" fn(*const c_char, i32) -> u8 = self.sym(name)?;
         Ok(f(self.id.as_ptr(), i32::from(v)) != 0)
     }
