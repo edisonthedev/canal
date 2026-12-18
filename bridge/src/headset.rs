@@ -15,6 +15,8 @@ const VID: u16 = 0x1532;
 const PID: u16 = 0x0528;
 const USAGE_PAGE: u16 = 0xFF00;
 const REPORT_LEN: usize = 64;
+/// What a read reports when the dongle is present but the headset does not answer.
+pub const NO_REPLY: &str = "no fresh reply (headset off or out of range?)";
 
 const KIND_READ: u8 = 0xFD;
 const KIND_WRITE: u8 = 0xFF;
@@ -122,7 +124,7 @@ impl Headset {
                 return Ok(r);
             }
         }
-        Err("no fresh reply (headset off or out of range?)".into())
+        Err(NO_REPLY.into())
     }
 
     pub fn battery(&self) -> Result<Status, String> {
