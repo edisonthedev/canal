@@ -26,6 +26,35 @@ extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
     fn SetPriorityClass(process: *mut c_void, class: u32) -> i32;
     fn SetProcessInformation(process: *mut c_void, class: i32, info: *const c_void, size: u32) -> i32;
+    fn SetProcessMitigationPolicy(policy: i32, buffer: *const c_void, length: usize) -> i32;
+    fn SetDefaultDllDirectories(flags: u32) -> i32;
+}
+
+/// Turns on the Windows exploit mitigations that cost nothing for a program like this one. Each
+/// call is independent and best-effort: an older Windows that lacks one simply skips it.
+///
+/// * No child processes: the bridge never starts anything, so it is not allowed to, which takes
+///   "run a program" off the table even if the bridge were hijacked.
+/// * Image loading: no DLLs from network shares or low-integrity locations, System32 first.
+/// * Extension points: no legacy injection hooks (AppInit DLLs and similar).
+/// * DLL search: System32 only by default, never the current directory or PATH.
+fn lock_down_process() {
+    const PROCESS_EXTENSION_POINT_DISABLE_POLICY: i32 = 6;
+    const PROCESS_IMAGE_LOAD_POLICY: i32 = 10;
+    const PROCESS_CHILD_PROCESS_POLICY: i32 = 13;
+    const NO_REMOTE_IMAGES: u32 = 1;
+    const NO_LOW_LABEL_IMAGES: u32 = 1 << 1;
+    const PREFER_SYSTEM32_IMAGES: u32 = 1 << 2;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+    let apply = |policy: i32, flags: u32| {
+        // SAFETY: each policy structure is a single 32-bit flag word, exactly as the API defines.
+        unsafe { SetProcessMitigationPolicy(policy, &flags as *const u32 as *const c_void, 4) };
+    };
+    apply(PROCESS_CHILD_PROCESS_POLICY, 1);
+    apply(PROCESS_IMAGE_LOAD_POLICY, NO_REMOTE_IMAGES | NO_LOW_LABEL_IMAGES | PREFER_SYSTEM32_IMAGES);
+    apply(PROCESS_EXTENSION_POINT_DISABLE_POLICY, 1);
+    // SAFETY: documented call with a valid flag.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 }
 
 /// Runs at below-normal priority with Windows' efficiency (EcoQoS) hint, so the bridge can never
@@ -58,6 +87,7 @@ fn main() -> ExitCode {
         },
         _ => return ExitCode::from(2),
     };
+    lock_down_process();
     be_unobtrusive();
     match server::serve(port) {
         Ok(()) => ExitCode::SUCCESS,
