@@ -1,0 +1,16 @@
+# Project-local toolchain (Rust + linker). Recreated by following README "Build".
+/toolchain/
+
+# Build output
+target/
+
+# Local reverse-engineering workspace: third-party clones and data derived from
+# vendor files. Never published; findings worth keeping live in docs/.
+/research/
+
+# Editor / OS noise
+*.log
+*.pdb
+.vscode/
+.idea/
+Thumbs.db
