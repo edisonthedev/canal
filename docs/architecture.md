@@ -39,12 +39,12 @@ sequenceDiagram
     P->>S: POST /api/set {id, value}
     S->>S: Host, Origin, fetch-site, token, size
     S->>W: job
-    W->>W: governor, then validate value
+    W->>W: validate value, then governor (grace time, budget)
     W->>D: apply
     W->>D: read back
     D-->>W: value now held
     W-->>S: result
-    S-->>P: {ok, value}
+    S-->>P: {ok, value}, or 429 with retry_after_ms
 ```
 
 ## Modules

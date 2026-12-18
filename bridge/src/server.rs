@@ -11,7 +11,7 @@
 //!   * At most 8 connections are handled at once; the rest are dropped.
 //! Idle cost: the process just blocks in accept(); threads exist only while a request is running.
 
-use crate::controls::App;
+use crate::controls::{App, Fail};
 use crate::json::{self, Json};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -39,9 +39,12 @@ enum Job {
     Shutdown,
 }
 
+/// What the worker answers: an HTTP status and a JSON body.
+type Answer = (u16, String);
+
 struct Msg {
     job: Job,
-    reply: mpsc::Sender<String>,
+    reply: mpsc::Sender<Answer>,
 }
 
 struct Ctx {
@@ -142,15 +145,15 @@ pub fn serve(port: u16) -> Result<(), String> {
         .spawn(move || {
             let mut app = App::new();
             for msg in rx {
-                let out = match msg.job {
-                    Job::Controls => app.controls_json(),
-                    Job::State => app.state_json(),
-                    Job::Battery => app.battery_json(),
+                let out: Answer = match msg.job {
+                    Job::Controls => (200, app.controls_json()),
+                    Job::State => (200, app.state_json()),
+                    Job::Battery => (200, app.battery_json()),
                     Job::Set(id, v) => reply(app.set(&id, &v)),
                     Job::ResetEq(id) => reply(app.reset_eq(&id)),
                     Job::Shutdown => {
                         app.shutdown();
-                        "{\"ok\":true}".to_string()
+                        (200, "{\"ok\":true}".to_string())
                     }
                 };
                 let _ = msg.reply.send(out);
@@ -178,10 +181,17 @@ pub fn serve(port: u16) -> Result<(), String> {
     Ok(())
 }
 
-fn reply(r: Result<String, String>) -> String {
+fn error_body(e: &str) -> String {
+    format!("{{\"ok\":false,\"error\":{}}}", json::quote(e))
+}
+
+/// A throttled request gets HTTP 429 and says how long to wait; every other outcome keeps the
+/// plain `ok` / `error` body with status 200 that clients already understand.
+fn reply(r: Result<String, Fail>) -> Answer {
     match r {
-        Ok(v) => format!("{{\"ok\":true,\"value\":{v}}}"),
-        Err(e) => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&e)),
+        Ok(v) => (200, format!("{{\"ok\":true,\"value\":{v}}}")),
+        Err(Fail { message, retry_after_ms: Some(ms) }) => (429, format!("{{\"ok\":false,\"error\":{},\"retry_after_ms\":{ms}}}", json::quote(&message))),
+        Err(f) => (200, error_body(&f.message)),
     }
 }
 
@@ -282,6 +292,7 @@ fn send(s: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) {
         408 => "Request Timeout",
         413 => "Payload Too Large",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
         _ => "Error",
     };
     let head = format!(
@@ -308,12 +319,12 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn ask(ctx: &Ctx, job: Job) -> String {
+fn ask(ctx: &Ctx, job: Job) -> Answer {
     let (rtx, rrx) = mpsc::channel();
     if ctx.tx.send(Msg { job, reply: rtx }).is_err() {
-        return "{\"ok\":false,\"error\":\"bridge worker stopped\"}".into();
+        return (200, error_body("bridge worker stopped"));
     }
-    rrx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| "{\"ok\":false,\"error\":\"timed out talking to the headset\"}".into())
+    rrx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| (200, error_body("timed out talking to the headset")))
 }
 
 fn handle(mut s: TcpStream, ctx: &Ctx) {
@@ -353,36 +364,42 @@ fn handle(mut s: TcpStream, ctx: &Ctx) {
             send(&mut s, 200, "text/html; charset=utf-8", page.as_bytes())
         }
         ("GET", "/favicon.ico") => send(&mut s, 204, "text/plain", b""),
-        ("GET", "/api/controls") => send(&mut s, 200, json_type, ask(ctx, Job::Controls).as_bytes()),
-        ("GET", "/api/state") => send(&mut s, 200, json_type, ask(ctx, Job::State).as_bytes()),
-        ("GET", "/api/battery") => send(&mut s, 200, json_type, ask(ctx, Job::Battery).as_bytes()),
+        ("GET", "/api/controls") | ("GET", "/api/state") | ("GET", "/api/battery") => {
+            let job = match req.path.as_str() {
+                "/api/controls" => Job::Controls,
+                "/api/state" => Job::State,
+                _ => Job::Battery,
+            };
+            let (code, body) = ask(ctx, job);
+            send(&mut s, code, json_type, body.as_bytes())
+        }
         ("POST", "/api/set") | ("POST", "/api/eq_reset") | ("POST", "/api/quit") => {
             if !req.header("content-type").map_or(false, is_json) {
                 return send(&mut s, 400, json_type, b"{\"ok\":false,\"error\":\"content-type must be application/json\"}");
             }
             if req.path == "/api/quit" {
                 // Let go of the audio device first, then confirm, then end the process.
-                let answer = ask(ctx, Job::Shutdown);
+                let (_, answer) = ask(ctx, Job::Shutdown);
                 send(&mut s, 200, json_type, answer.as_bytes());
                 std::process::exit(0);
             }
             let parsed = std::str::from_utf8(&req.body).map_err(|_| "body is not UTF-8".to_string()).and_then(Json::parse);
             let body = match parsed {
                 Ok(b) => b,
-                Err(e) => return send(&mut s, 400, json_type, reply(Err(e)).as_bytes()),
+                Err(e) => return send(&mut s, 400, json_type, error_body(&e).as_bytes()),
             };
             let Some(id) = body.get("id").and_then(Json::as_str) else {
-                return send(&mut s, 400, json_type, reply(Err("missing \"id\"".into())).as_bytes());
+                return send(&mut s, 400, json_type, error_body("missing \"id\"").as_bytes());
             };
-            let out = if req.path == "/api/eq_reset" {
+            let (code, out) = if req.path == "/api/eq_reset" {
                 ask(ctx, Job::ResetEq(id.to_string()))
             } else {
                 match body.get("value") {
                     Some(v) => ask(ctx, Job::Set(id.to_string(), v.clone())),
-                    None => reply(Err("missing \"value\"".into())),
+                    None => (200, error_body("missing \"value\"")),
                 }
             };
-            send(&mut s, 200, json_type, out.as_bytes())
+            send(&mut s, code, json_type, out.as_bytes())
         }
         (_, "/") | (_, "/api/controls") | (_, "/api/state") | (_, "/api/battery") | (_, "/api/set") | (_, "/api/eq_reset") | (_, "/api/quit") => {
             send(&mut s, 405, "text/plain", b"method not allowed")
