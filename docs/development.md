@@ -19,11 +19,34 @@ Each shell session opts in with:
 ```powershell
 cd bridge
 cargo build --release      # canal.exe and canalctl.exe
-cargo test --release       # unit tests, no hardware needed
+cargo test --release       # unit and end-to-end tests, no hardware needed
 ```
 
 The unit tests cover the logic that protects the hardware (command allowlist, governor,
-signature check). They never touch a device.
+signature check) and the JSON reader, including a seeded fuzz run of 300,000 inputs.
+
+`tests/service.rs` starts the real `canal.exe` and attacks it over a socket: wrong or missing
+tokens, foreign Host and Origin headers, odd methods and paths, malformed and oversized
+requests, duplicate headers, slow and stalled clients, connection floods, 900 parallel
+requests, single instance, and quit. It takes about 7 seconds.
+
+These tests start Canal with `--no-device`, which makes it refuse to open the headset or the
+THX engine. No test can change a real headset's settings, even by accident. Keep it that way:
+a test that needs the hardware does not belong in `cargo test`.
+
+## One-command quality check
+
+```powershell
+.\scripts\qa.ps1                # build, all tests, 6,000-request load run, leak check
+.\scripts\qa.ps1 -Soak 10       # plus ten minutes of steady load with leak sampling
+.\scripts\qa.ps1 -Hardware      # plus read-only battery and state reads on the real headset
+```
+
+The leak check samples the process's private memory, handle count and thread count after a
+warm-up and again at the end. It fails if memory grows by more than 512 KB, handles by more
+than 4, or threads by more than 2. The script exits non-zero on any failure, so it can gate a
+commit. It never writes to the headset; `-Hardware` only reads, and compares the full state
+before and after to prove that.
 
 ## Trying it on the headset
 
