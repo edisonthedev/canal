@@ -13,53 +13,127 @@ use std::{thread::sleep, time::Duration, time::Instant};
 
 /// Most changes accepted in any one second, across all controls.
 const MAX_CHANGES_PER_SECOND: usize = 12;
-/// Headset-hardware settings (auto power-off, sidetone) are stored by the headset itself, so each
-/// one may change at most this often.
-const HID_MIN_GAP: Duration = Duration::from_millis(1000);
+/// Switches and presets reload parts of the audio chain. Across all controls, at most this many
+/// are accepted in any window of `DISCRETE_WINDOW`. Sliders do not count; they are paced by their
+/// own short grace time instead.
+const MAX_SWITCHES_PER_WINDOW: usize = 8;
+const DISCRETE_WINDOW: Duration = Duration::from_secs(5);
 /// After this many engine failures in a row the THX engine is left alone for a while.
 const FAILURES_BEFORE_COOLDOWN: u8 = 3;
 const COOLDOWN: Duration = Duration::from_secs(10);
 
+/// Why a request was not carried out. `retry_after_ms` is only set for a throttle, meaning the
+/// same request would be accepted after that long; a request that is wrong or that failed has none.
+#[derive(Debug)]
+pub struct Fail {
+    pub message: String,
+    pub retry_after_ms: Option<u64>,
+}
+
+impl From<String> for Fail {
+    fn from(message: String) -> Fail {
+        Fail { message, retry_after_ms: None }
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(message: &str) -> Fail {
+        Fail::from(message.to_string())
+    }
+}
+
+/// A throttle: rounds the wait up so a client that waits exactly this long is always accepted.
+fn wait(message: impl Into<String>, d: Duration) -> Fail {
+    Fail { message: message.into(), retry_after_ms: Some((d.as_millis() as u64 + 1).max(1)) }
+}
+
+/// How a control is paced. `settle` is the grace time: after a change is accepted, the same
+/// control refuses further changes for this long so the driver or the headset can finish applying
+/// it. It is also sent to clients (`settle_ms`) so a UI can wait instead of being refused.
+#[derive(Clone, Copy)]
+struct Limits {
+    settle: Duration,
+    /// Counts toward the shared switch budget (toggles and presets, not sliders).
+    discrete: bool,
+    /// Stored by the headset itself rather than by the audio engine.
+    hid: bool,
+}
+
+fn limits(c: &Control) -> Limits {
+    let hid = App::is_hid(c);
+    let ms = if hid {
+        1000 // written to the headset's own memory
+    } else if c.id == "spatial" {
+        800 // reloads the room and the whole effect chain
+    } else {
+        match c.kind {
+            Kind::Choice => 1000, // presets reload the effect chain (mic presets also reset the mic EQ)
+            Kind::Toggle => 500,
+            Kind::Eq => 150,
+            Kind::Slider { .. } => 80,
+        }
+    };
+    Limits { settle: Duration::from_millis(ms), discrete: !hid && matches!(c.kind, Kind::Toggle | Kind::Choice), hid }
+}
+
+/// The equalizer reset is a heavier operation than a single band change, so it has its own pace.
+const EQ_RESET: Limits = Limits { settle: Duration::from_millis(1000), discrete: true, hid: false };
+
 /// Protects the headset and the Windows audio stack from a runaway or hostile client. It never
 /// changes what a request means; it only refuses to go faster than the hardware should be driven.
+/// A refused request costs nothing: it neither starts a control's grace time nor uses up budget,
+/// so hammering a control cannot keep it locked.
 struct Governor {
     recent: VecDeque<Instant>,
-    hid_last: Vec<(&'static str, Instant)>,
+    switches: VecDeque<Instant>,
+    last: Vec<(&'static str, Instant)>,
     failures: u8,
     cooldown_until: Option<Instant>,
 }
 
 impl Governor {
     fn new() -> Governor {
-        Governor { recent: VecDeque::new(), hid_last: Vec::new(), failures: 0, cooldown_until: None }
+        Governor { recent: VecDeque::new(), switches: VecDeque::new(), last: Vec::new(), failures: 0, cooldown_until: None }
     }
 
     /// Decides whether a change may go ahead right now.
-    fn admit(&mut self, id: &'static str, hid: bool) -> Result<(), String> {
+    fn admit(&mut self, id: &'static str, l: Limits) -> Result<(), Fail> {
         let now = Instant::now();
-        if !hid {
+        if !l.hid {
             if let Some(until) = self.cooldown_until {
                 if now < until {
-                    return Err(format!("the audio engine is resting after repeated errors, try again in {} s", (until - now).as_secs() + 1));
+                    return Err(wait(format!("the audio engine is resting after repeated errors, try again in {} s", (until - now).as_secs() + 1), until - now));
                 }
                 self.cooldown_until = None;
                 self.failures = 0;
+            }
+        }
+        if let Some((_, t)) = self.last.iter().find(|(i, _)| *i == id) {
+            let since = now.duration_since(*t);
+            if since < l.settle {
+                return Err(wait("this control is still applying the last change", l.settle - since));
             }
         }
         while self.recent.front().map_or(false, |t| now.duration_since(*t) > Duration::from_secs(1)) {
             self.recent.pop_front();
         }
         if self.recent.len() >= MAX_CHANGES_PER_SECOND {
-            return Err("too many changes per second, slow down".into());
+            let oldest = *self.recent.front().expect("not empty");
+            return Err(wait("too many changes per second, slow down", Duration::from_secs(1).saturating_sub(now.duration_since(oldest))));
         }
-        if hid && self.hid_last.iter().any(|(i, t)| *i == id && now.duration_since(*t) < HID_MIN_GAP) {
-            return Err("this headset setting can change at most once a second".into());
+        if l.discrete {
+            while self.switches.front().map_or(false, |t| now.duration_since(*t) > DISCRETE_WINDOW) {
+                self.switches.pop_front();
+            }
+            if self.switches.len() >= MAX_SWITCHES_PER_WINDOW {
+                let oldest = *self.switches.front().expect("not empty");
+                return Err(wait("too many switches in a short time, slow down", DISCRETE_WINDOW.saturating_sub(now.duration_since(oldest))));
+            }
+            self.switches.push_back(now);
         }
         self.recent.push_back(now);
-        if hid {
-            self.hid_last.retain(|(i, _)| *i != id);
-            self.hid_last.push((id, now));
-        }
+        self.last.retain(|(i, _)| *i != id);
+        self.last.push((id, now));
         Ok(())
     }
 
@@ -356,16 +430,18 @@ impl App {
     }
 
     /// Applies a value, then returns the value read back (what the headset really holds now).
-    pub fn set(&mut self, id: &str, v: &Json) -> Result<String, String> {
+    pub fn set(&mut self, id: &str, v: &Json) -> Result<String, Fail> {
         let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
-        let hid = Self::is_hid(c);
-        self.governor.admit(c.id, hid)?;
+        // A wrong value is refused before the governor, so a stream of bad requests cannot use up
+        // a control's grace time or the shared budget, and never reaches a device either.
         validate(c, v)?;
-        let applied = if hid { self.set_hid(c, v) } else { self.apply_thx(c, v) };
-        self.governor.settled(hid, &applied);
+        let l = limits(c);
+        self.governor.admit(c.id, l)?;
+        let applied = if l.hid { self.set_hid(c, v) } else { self.apply_thx(c, v) };
+        self.governor.settled(l.hid, &applied);
         applied?;
         sleep(Duration::from_millis(120));
-        self.get(c)
+        Ok(self.get(c)?)
     }
 
     /// Applies an engine setting. Only a genuine engine failure triggers a re-attach: a request
@@ -382,14 +458,15 @@ impl App {
     }
 
     /// Resets the equalizer for the control (only where the engine has a reset).
-    pub fn reset_eq(&mut self, id: &str) -> Result<String, String> {
+    pub fn reset_eq(&mut self, id: &str) -> Result<String, Fail> {
         let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
         let Src::Eq { reset: Some(f), .. } = &c.src else { return Err("this equalizer has no reset".into()) };
-        if !self.thx()?.call_bool(f)? {
-            return Err("the THX engine rejected the reset".into());
-        }
+        self.governor.admit("eq_reset", EQ_RESET)?;
+        let done = self.thx().and_then(|t| t.call_bool(f)).and_then(|ok| if ok { Ok(()) } else { Err("the THX engine rejected the reset".to_string()) });
+        self.governor.settled(false, &done);
+        done?;
         sleep(Duration::from_millis(120));
-        self.get(c)
+        Ok(self.get(c)?)
     }
 
     pub fn battery_json(&mut self) -> String {
@@ -429,6 +506,7 @@ impl App {
             if matches!(c.src, Src::Eq { reset: Some(_), .. }) {
                 s.push_str(",\"resettable\":true");
             }
+            s.push_str(&format!(",\"settle_ms\":{}", limits(c).settle.as_millis()));
             s.push('}');
             items.push(s);
         }
@@ -465,22 +543,92 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
+
+    const IDS: [&str; 14] = ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13"];
+
+    fn lim(settle_ms: u64, discrete: bool, hid: bool) -> Limits {
+        Limits { settle: Duration::from_millis(settle_ms), discrete, hid }
+    }
+
+    /// Pretends `by` has passed since everything the governor has recorded so far.
+    fn age(g: &mut Governor, by: Duration) {
+        for t in g.recent.iter_mut().chain(g.switches.iter_mut()) {
+            *t -= by;
+        }
+        for (_, t) in g.last.iter_mut() {
+            *t -= by;
+        }
+    }
 
     #[test]
     fn caps_changes_per_second() {
         let mut g = Governor::new();
-        for _ in 0..MAX_CHANGES_PER_SECOND {
-            assert!(g.admit("volume", false).is_ok());
+        for &id in &IDS[..MAX_CHANGES_PER_SECOND] {
+            assert!(g.admit(id, lim(0, false, false)).is_ok());
         }
-        assert!(g.admit("volume", false).is_err());
+        let refused = g.admit(IDS[12], lim(0, false, false)).unwrap_err();
+        assert!(refused.message.contains("per second"));
+        assert!(matches!(refused.retry_after_ms, Some(1..=1001)), "{:?}", refused.retry_after_ms);
+        age(&mut g, Duration::from_millis(1100));
+        assert!(g.admit(IDS[12], lim(0, false, false)).is_ok(), "accepted again once the second is over");
+    }
+
+    #[test]
+    fn a_control_is_left_alone_while_it_applies_its_change() {
+        let mut g = Governor::new();
+        assert!(g.admit("spatial", lim(800, true, false)).is_ok());
+        let refused = g.admit("spatial", lim(800, true, false)).unwrap_err();
+        assert!(refused.message.contains("still applying"));
+        assert!(matches!(refused.retry_after_ms, Some(1..=801)), "{:?}", refused.retry_after_ms);
+        assert!(g.admit("bass_boost", lim(500, true, false)).is_ok(), "other controls are unaffected");
+        age(&mut g, Duration::from_millis(801));
+        assert!(g.admit("spatial", lim(800, true, false)).is_ok(), "accepted again after its grace time");
+    }
+
+    #[test]
+    fn waiting_exactly_as_long_as_told_is_enough() {
+        let mut g = Governor::new();
+        assert!(g.admit("volume", lim(80, false, false)).is_ok());
+        let wait_ms = g.admit("volume", lim(80, false, false)).unwrap_err().retry_after_ms.unwrap();
+        assert!(wait_ms <= 81);
+        thread::sleep(Duration::from_millis(wait_ms));
+        assert!(g.admit("volume", lim(80, false, false)).is_ok());
+    }
+
+    #[test]
+    fn a_refused_request_costs_nothing() {
+        let mut g = Governor::new();
+        assert!(g.admit("spatial", lim(800, true, false)).is_ok());
+        for _ in 0..200 {
+            assert!(g.admit("spatial", lim(800, true, false)).is_err());
+        }
+        assert_eq!(g.switches.len(), 1, "refusals must not use up the switch budget");
+        assert_eq!(g.recent.len(), 1, "refusals must not count as changes");
+        age(&mut g, Duration::from_millis(801));
+        assert!(g.admit("spatial", lim(800, true, false)).is_ok(), "hammering must not have extended the wait");
+    }
+
+    #[test]
+    fn switches_and_presets_share_a_budget_but_sliders_do_not() {
+        let mut g = Governor::new();
+        for &id in &IDS[..MAX_SWITCHES_PER_WINDOW] {
+            assert!(g.admit(id, lim(0, true, false)).is_ok());
+        }
+        let refused = g.admit(IDS[8], lim(0, true, false)).unwrap_err();
+        assert!(refused.message.contains("switches"));
+        assert!(matches!(refused.retry_after_ms, Some(1..=5001)), "{:?}", refused.retry_after_ms);
+        assert!(g.admit("volume", lim(0, false, false)).is_ok(), "a slider is not a switch");
+        age(&mut g, Duration::from_secs(6));
+        assert!(g.admit(IDS[8], lim(0, true, false)).is_ok(), "the budget refills");
     }
 
     #[test]
     fn headset_settings_wait_a_second_between_changes() {
         let mut g = Governor::new();
-        assert!(g.admit("sidetone", true).is_ok());
-        assert!(g.admit("sidetone", true).is_err());
-        assert!(g.admit("auto_off", true).is_ok(), "other settings are unaffected");
+        assert!(g.admit("sidetone", lim(1000, false, true)).is_ok());
+        assert!(g.admit("sidetone", lim(1000, false, true)).is_err());
+        assert!(g.admit("auto_off", lim(1000, false, true)).is_ok(), "other settings are unaffected");
     }
 
     #[test]
@@ -489,14 +637,48 @@ mod tests {
         for _ in 0..10 {
             g.settled(false, &Err("value must be between 0 and 100".into()));
         }
-        assert!(g.admit("volume", false).is_ok(), "bad input must not trip the cool-down");
+        assert!(g.admit("volume", lim(0, false, false)).is_ok(), "bad input must not trip the cool-down");
         for _ in 0..FAILURES_BEFORE_COOLDOWN {
             g.settled(false, &Err("DeviceInitialize failed".into()));
         }
-        assert!(g.admit("volume", false).is_err());
-        assert!(g.admit("sidetone", true).is_ok(), "headset hardware is independent of the engine");
+        let resting = g.admit("volume", lim(0, false, false)).unwrap_err();
+        assert!(resting.message.contains("resting"));
+        assert!(resting.retry_after_ms.is_some());
+        assert!(g.admit("sidetone", lim(1000, false, true)).is_ok(), "headset hardware is independent of the engine");
         g.cooldown_until = Some(Instant::now() - Duration::from_secs(1));
-        assert!(g.admit("volume", false).is_ok(), "the engine is usable again after the rest period");
+        assert!(g.admit("volume", lim(0, false, false)).is_ok(), "the engine is usable again after the rest period");
+    }
+
+    #[test]
+    fn every_control_has_a_sensible_grace_time() {
+        for c in CONTROLS {
+            let l = limits(c);
+            let ms = l.settle.as_millis();
+            assert!((80..=1000).contains(&ms), "{}: {ms} ms", c.id);
+            assert_eq!(l.hid, App::is_hid(c), "{}", c.id);
+            match c.kind {
+                Kind::Slider { .. } if !l.hid => assert_eq!(ms, 80, "{}: audio sliders must stay draggable", c.id),
+                Kind::Choice => assert_eq!(ms, 1000, "{}: presets reload the effect chain", c.id),
+                Kind::Toggle if !l.hid && c.id != "spatial" => assert_eq!(ms, 500, "{}", c.id),
+                _ => {}
+            }
+            assert_eq!(l.discrete, !l.hid && matches!(c.kind, Kind::Toggle | Kind::Choice), "{}", c.id);
+            if l.hid {
+                assert_eq!(ms, 1000, "{}: headset memory is written at most once a second", c.id);
+            }
+        }
+        assert_eq!(limits(CONTROLS.iter().find(|c| c.id == "spatial").unwrap()).settle, Duration::from_millis(800));
+    }
+
+    #[test]
+    fn a_slider_dragged_at_its_pace_is_never_refused() {
+        // 12 changes a second is the overall cap; the volume slider's own grace (80 ms) allows
+        // about 12 a second, so a client that sends every 100 ms must always get through.
+        let mut g = Governor::new();
+        for _ in 0..30 {
+            assert!(g.admit("volume", lim(80, false, false)).is_ok());
+            age(&mut g, Duration::from_millis(100));
+        }
     }
 
     #[test]

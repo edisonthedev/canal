@@ -215,6 +215,59 @@ fn no_device_mode_really_cannot_reach_the_headset() {
     svc.assert_healthy("device-off requests");
 }
 
+// ---- pacing --------------------------------------------------------------------------------
+
+#[test]
+fn a_control_is_not_touched_again_until_it_has_settled() {
+    let mut svc = Service::start();
+    // Accepted, then stopped at the device switch: this shows the governor let it through.
+    let first = svc.post_json("/api/set", "{\"id\":\"spatial\",\"value\":true}");
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert!(first.body.contains("switched off"), "{}", first.body);
+    // The same control straight away: asked to wait, and told for how long.
+    let again = svc.post_json("/api/set", "{\"id\":\"spatial\",\"value\":false}");
+    assert_eq!(again.status, 429, "{}", again.body);
+    assert!(again.body.contains("\"ok\":false") && again.body.contains("still applying"), "{}", again.body);
+    let ms: u64 = again.body.split("\"retry_after_ms\":").nth(1).and_then(|r| r.trim_end_matches('}').parse().ok()).unwrap_or(0);
+    assert!((1..=801).contains(&ms), "retry_after_ms was {ms}: {}", again.body);
+    // Another control is not held up by it.
+    let other = svc.post_json("/api/set", "{\"id\":\"bass_boost\",\"value\":true}");
+    assert_eq!(other.status, 200, "{}", other.body);
+    // Waiting as long as it said is enough.
+    thread::sleep(Duration::from_millis(ms));
+    let later = svc.post_json("/api/set", "{\"id\":\"spatial\",\"value\":false}");
+    assert_eq!(later.status, 200, "{}", later.body);
+    svc.assert_healthy("grace time");
+}
+
+#[test]
+fn the_equalizer_reset_is_paced_too() {
+    let mut svc = Service::start();
+    let first = svc.post_json("/api/eq_reset", "{\"id\":\"eq\"}");
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert!(first.body.contains("switched off"), "{}", first.body);
+    for _ in 0..5 {
+        let again = svc.post_json("/api/eq_reset", "{\"id\":\"eq\"}");
+        assert_eq!(again.status, 429, "{}", again.body);
+    }
+    svc.assert_healthy("eq reset spam");
+}
+
+#[test]
+fn bad_requests_do_not_use_up_a_controls_grace_time() {
+    let mut svc = Service::start();
+    for _ in 0..30 {
+        let r = svc.post_json("/api/set", "{\"id\":\"spatial\",\"value\":\"sideways\"}");
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(r.body.contains("expected true or false"), "{}", r.body);
+    }
+    // The real request that follows is judged on its own, not refused because of the junk.
+    let real = svc.post_json("/api/set", "{\"id\":\"spatial\",\"value\":true}");
+    assert_eq!(real.status, 200, "{}", real.body);
+    assert!(real.body.contains("switched off"), "{}", real.body);
+    svc.assert_healthy("junk before a real request");
+}
+
 // ---- who may call it -----------------------------------------------------------------------
 
 #[test]
