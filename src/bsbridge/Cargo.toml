@@ -1,0 +1,16 @@
+[package]
+name = "bsbridge"
+version = "0.1.0"
+edition = "2021"
+description = "Tiny local bridge for the Razer BlackShark V2 Pro (2020, 1532:0528): no services, no account, no telemetry."
+
+[dependencies]
+# Pure-Rust Windows HID backend: no C compiler step, no extra DLLs.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
