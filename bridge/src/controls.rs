@@ -8,7 +8,83 @@
 use crate::headset::Headset;
 use crate::json::{self, Json};
 use crate::thx::Thx;
-use std::{thread::sleep, time::Duration};
+use std::collections::VecDeque;
+use std::{thread::sleep, time::Duration, time::Instant};
+
+/// Most changes accepted in any one second, across all controls.
+const MAX_CHANGES_PER_SECOND: usize = 12;
+/// Headset-hardware settings (auto power-off, sidetone) are stored by the headset itself, so each
+/// one may change at most this often.
+const HID_MIN_GAP: Duration = Duration::from_millis(1000);
+/// After this many engine failures in a row the THX engine is left alone for a while.
+const FAILURES_BEFORE_COOLDOWN: u8 = 3;
+const COOLDOWN: Duration = Duration::from_secs(10);
+
+/// Protects the headset and the Windows audio stack from a runaway or hostile client. It never
+/// changes what a request means; it only refuses to go faster than the hardware should be driven.
+struct Governor {
+    recent: VecDeque<Instant>,
+    hid_last: Vec<(&'static str, Instant)>,
+    failures: u8,
+    cooldown_until: Option<Instant>,
+}
+
+impl Governor {
+    fn new() -> Governor {
+        Governor { recent: VecDeque::new(), hid_last: Vec::new(), failures: 0, cooldown_until: None }
+    }
+
+    /// Decides whether a change may go ahead right now.
+    fn admit(&mut self, id: &'static str, hid: bool) -> Result<(), String> {
+        let now = Instant::now();
+        if !hid {
+            if let Some(until) = self.cooldown_until {
+                if now < until {
+                    return Err(format!("the audio engine is resting after repeated errors, try again in {} s", (until - now).as_secs() + 1));
+                }
+                self.cooldown_until = None;
+                self.failures = 0;
+            }
+        }
+        while self.recent.front().map_or(false, |t| now.duration_since(*t) > Duration::from_secs(1)) {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= MAX_CHANGES_PER_SECOND {
+            return Err("too many changes per second, slow down".into());
+        }
+        if hid && self.hid_last.iter().any(|(i, t)| *i == id && now.duration_since(*t) < HID_MIN_GAP) {
+            return Err("this headset setting can change at most once a second".into());
+        }
+        self.recent.push_back(now);
+        if hid {
+            self.hid_last.retain(|(i, _)| *i != id);
+            self.hid_last.push((id, now));
+        }
+        Ok(())
+    }
+
+    /// Records how an engine change went. Bad input from a client is not the engine's fault.
+    fn settled(&mut self, hid: bool, result: &Result<(), String>) {
+        if hid {
+            return;
+        }
+        match result {
+            Ok(()) => self.failures = 0,
+            Err(e) if is_input_error(e) => {}
+            Err(_) => {
+                self.failures += 1;
+                if self.failures >= FAILURES_BEFORE_COOLDOWN {
+                    self.cooldown_until = Some(Instant::now() + COOLDOWN);
+                }
+            }
+        }
+    }
+}
+
+/// True for errors that mean "the request was wrong", as opposed to "the device misbehaved".
+fn is_input_error(e: &str) -> bool {
+    ["expected ", "value must be", "invalid name", "not one of"].iter().any(|p| e.starts_with(p))
+}
 
 pub enum Kind {
     Toggle,
@@ -104,6 +180,7 @@ pub struct App {
     thx: Option<Thx>,
     /// Sidetone has no read-back in the headset, so the last value we sent is remembered.
     sidetone: Option<u8>,
+    governor: Governor,
 }
 
 fn round2(v: f64) -> f64 {
@@ -126,7 +203,7 @@ fn plain_name(s: &str) -> Result<&str, String> {
 
 impl App {
     pub fn new() -> App {
-        App { thx: None, sidetone: None }
+        App { thx: None, sidetone: None, governor: Governor::new() }
     }
 
     /// THX is loaded on first use, so a bridge that is never asked for effects never loads it.
@@ -230,15 +307,26 @@ impl App {
     /// Applies a value, then returns the value read back (what the headset really holds now).
     pub fn set(&mut self, id: &str, v: &Json) -> Result<String, String> {
         let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
-        if Self::is_hid(c) {
-            self.set_hid(c, v)?;
-        } else if let Err(e) = self.set_thx(c, v) {
-            // The audio device may have been re-plugged since we attached: re-attach once and retry.
-            self.thx = None;
-            self.set_thx(c, v).map_err(|e2| if e2 == e { e } else { format!("{e}; retry: {e2}") })?;
-        }
+        let hid = Self::is_hid(c);
+        self.governor.admit(c.id, hid)?;
+        let applied = if hid { self.set_hid(c, v) } else { self.apply_thx(c, v) };
+        self.governor.settled(hid, &applied);
+        applied?;
         sleep(Duration::from_millis(120));
         self.get(c)
+    }
+
+    /// Applies an engine setting. Only a genuine engine failure triggers a re-attach: a request
+    /// with a bad value is refused up front and never touches the audio device.
+    fn apply_thx(&mut self, c: &Control, v: &Json) -> Result<(), String> {
+        match self.set_thx(c, v) {
+            Err(e) if !is_input_error(&e) => {
+                // The audio device may have been re-plugged since we attached: re-attach once and retry.
+                self.thx = None;
+                self.set_thx(c, v).map_err(|e2| if e2 == e { e } else { format!("{e}; retry: {e2}") })
+            }
+            other => other,
+        }
     }
 
     /// Resets the equalizer for the control (only where the engine has a reset).
@@ -316,5 +404,59 @@ impl App {
             }
         }
         format!("{{\"battery\":{},\"values\":{{{}}},\"errors\":{{{}}}}}", self.battery_json(), values.join(","), errors.join(","))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_changes_per_second() {
+        let mut g = Governor::new();
+        for _ in 0..MAX_CHANGES_PER_SECOND {
+            assert!(g.admit("volume", false).is_ok());
+        }
+        assert!(g.admit("volume", false).is_err());
+    }
+
+    #[test]
+    fn headset_settings_wait_a_second_between_changes() {
+        let mut g = Governor::new();
+        assert!(g.admit("sidetone", true).is_ok());
+        assert!(g.admit("sidetone", true).is_err());
+        assert!(g.admit("auto_off", true).is_ok(), "other settings are unaffected");
+    }
+
+    #[test]
+    fn engine_rests_after_repeated_failures_but_not_after_bad_input() {
+        let mut g = Governor::new();
+        for _ in 0..10 {
+            g.settled(false, &Err("value must be between 0 and 100".into()));
+        }
+        assert!(g.admit("volume", false).is_ok(), "bad input must not trip the cool-down");
+        for _ in 0..FAILURES_BEFORE_COOLDOWN {
+            g.settled(false, &Err("DeviceInitialize failed".into()));
+        }
+        assert!(g.admit("volume", false).is_err());
+        assert!(g.admit("sidetone", true).is_ok(), "headset hardware is independent of the engine");
+        g.cooldown_until = Some(Instant::now() - Duration::from_secs(1));
+        assert!(g.admit("volume", false).is_ok(), "the engine is usable again after the rest period");
+    }
+
+    #[test]
+    fn input_errors_are_recognised() {
+        for e in ["expected a number", "expected true or false", "value must be between 1 and 2", "invalid name", "not one of the available choices"] {
+            assert!(is_input_error(e), "{e}");
+        }
+        assert!(!is_input_error("DeviceInitialize failed"));
+    }
+
+    #[test]
+    fn every_control_message_used_for_bad_input_is_recognised() {
+        // Guards against rewording a validation message without updating is_input_error.
+        let (number, name) = (number_in(&Json::Num(500.0), 0.0, 100.0), plain_name("bad/name"));
+        assert!(is_input_error(&number.unwrap_err()));
+        assert!(is_input_error(&name.unwrap_err()));
     }
 }
