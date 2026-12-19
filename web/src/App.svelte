@@ -3,7 +3,7 @@
   import { cubicOut } from "svelte/easing";
   import { prefersReducedMotion } from "svelte/motion";
   import { fade, fly } from "svelte/transition";
-  import { CanalClient, NotPaired, PairingError, isReachable, pair, type Battery, type PairingFailure } from "./lib/canal";
+  import { CANAL, CanalClient, NotPaired, PairingError, isReachable, pair, type Battery, type PairingFailure } from "./lib/canal";
   import Control from "./lib/Control.svelte";
   import { Headset, type Bridge } from "./lib/headset.svelte.js";
   import Icon from "./lib/Icon.svelte";
@@ -12,6 +12,7 @@
   import Stage from "./lib/Stage.svelte";
   import { activeEffects } from "./scene/effects-map";
   import type { Part } from "./scene/motion";
+  import { forgetToken, rememberToken, savedToken } from "./lib/remember";
 
   type Session = Bridge & { unpair(): Promise<void> };
 
@@ -30,6 +31,8 @@
   let open = $state<Part | null>(null);
   let pulses = $state(0);
   let flat = $state(false);
+  /** Set while the pairing window is open, to be able to give up on it. */
+  let pairing = $state.raw<AbortController | null>(null);
   let width = $state(1200);
   let spatialBefore = false;
 
@@ -41,6 +44,14 @@
   const soundMuted = $derived(headset?.values.mute === true);
   const micMuted = $derived(headset?.values.mic_mute === true);
   const move = $derived(prefersReducedMotion.current ? 0 : 1);
+  const receiverMissing = $derived(!!headset?.battery && "error" in headset.battery && /receiver not found/i.test(headset.battery.error));
+  // When nothing in a menu could be read, and all for one reason, say it once instead of on every row.
+  const fault = $derived.by(() => {
+    if (!headset || !current) return "";
+    const mine = headset.controls.filter((control) => control.group === current.group);
+    const reason = headset.errors[mine[0]?.id ?? ""];
+    return reason && mine.every((control) => headset!.errors[control.id] === reason) ? reason : "";
+  });
   // Move the headset out from under the panel: left beside it, or up above it on a phone.
   const narrow = $derived(width <= 820);
   const shiftX = $derived(open && !narrow ? Math.min(432, width * 0.46) / width / 2 : 0);
@@ -66,9 +77,19 @@
     };
   });
 
-  // A panel has nothing to act on once the headset is gone.
+  // A panel has nothing to act on once the headset is gone, and the picture gets another try.
   $effect(() => {
-    if (screen !== "ready") open = null;
+    if (screen !== "ready") {
+      open = null;
+      flat = false;
+    }
+  });
+
+  // A note about something that went wrong while connected does not need to stay for good.
+  $effect(() => {
+    if (!message || !headset) return;
+    const timer = setTimeout(() => (message = ""), 8_000);
+    return () => clearTimeout(timer);
   });
 
   // A ring of sound leaves the cups when spatial audio comes on.
@@ -83,7 +104,11 @@
     if (import.meta.env.DEV && new URLSearchParams(location.search).has("demo")) {
       const { demoSession } = await import("./dev/demo");
       await attach(demoSession());
+      return;
     }
+    // Reloading the tab does not end the pairing.
+    const token = savedToken();
+    if (token) await run(() => attach(new CanalClient(token)));
   });
 
   function explain(error: unknown): string {
@@ -99,6 +124,7 @@
   }
 
   function forget() {
+    forgetToken();
     headset?.close();
     headset = null;
     client = null;
@@ -130,7 +156,18 @@
   }
 
   // `pair` opens its window before the first await, so it still counts as part of the click.
-  const connect = () => run(async () => attach(new CanalClient(await pair(window, isReachable))));
+  const connect = () =>
+    run(async () => {
+      pairing = new AbortController();
+      let token: string;
+      try {
+        token = await pair(window, isReachable, CANAL, pairing.signal);
+      } finally {
+        pairing = null;
+      }
+      rememberToken(token);
+      await attach(new CanalClient(token));
+    });
 
   const refresh = () => run(async () => headset?.refresh());
 
@@ -138,7 +175,8 @@
     run(async () => {
       const leaving = client;
       forget();
-      await leaving?.unpair();
+      // If Canal is already gone, so is the pairing: nothing to report.
+      await leaving?.unpair().catch(() => {});
     });
 
   const toggle = (part: Part) => (open = open === part ? null : part);
@@ -149,6 +187,7 @@
 </script>
 
 <svelte:window bind:innerWidth={width} onkeydown={keys} />
+<svelte:document onvisibilitychange={() => !document.hidden && headset?.wake()} />
 
 <div class="app">
   {#if screen === "ready"}
@@ -186,12 +225,18 @@
       <span class="power" class:checking={screen === "checking"}><Icon name="power" size={56} /></span>
       <div class="below">
         {#if screen === "disconnected"}
-          <button type="button" class="primary" onclick={connect} disabled={busy}>{busy ? "Allow it in the window…" : "Connect"}</button>
-          <p>Needs Canal running on this computer</p>
+          <button type="button" class="primary" onclick={connect} disabled={busy}>{pairing ? "Allow it in the window…" : busy ? "Connecting…" : "Connect"}</button>
+          {#if pairing}
+            <button type="button" class="link" onclick={() => pairing?.abort()}>Cancel</button>
+          {:else}
+            <p>Needs Canal running on this computer</p>
+          {/if}
         {:else if screen === "off"}
-          <p role="status">Headset is off</p>
+          <p role="status">{receiverMissing ? "Receiver not found" : "Headset is off"}</p>
+          {#if receiverMissing}<p>Plug in the headset's USB receiver</p>{/if}
         {:else if screen === "unreachable"}
           <p role="status">Canal is not answering</p>
+          <p>Waiting for it to come back</p>
         {/if}
       </div>
     </section>
@@ -221,7 +266,13 @@
 
       {#key open}
         <div class="controls" class:held={headset.held > 0} in:fly={{ y: 12 * move, duration: 340 * move, easing: cubicOut }}>
-          {#each sections as section (sectionKey(section))}
+          {#if fault}
+            <div class="card fault" role="alert">
+              <p>These settings could not be read.</p>
+              <p>{fault}</p>
+            </div>
+          {/if}
+          {#each fault ? [] : sections as section (sectionKey(section))}
             <div class="card">
               {#if headset.battery === null}
                 <div class="skeleton" aria-hidden="true"></div>
@@ -411,6 +462,24 @@
 
   .primary:disabled {
     opacity: 0.6;
+  }
+
+  .link {
+    padding: 0.2rem 0.8rem;
+    font-size: 0.85rem;
+    color: var(--dim);
+    border: 0;
+  }
+
+  .fault p {
+    margin: 0;
+  }
+
+  .fault p + p {
+    margin-top: 0.4rem;
+    font-size: 0.8rem;
+    color: var(--dim);
+    overflow-wrap: anywhere;
   }
 
   .flat {

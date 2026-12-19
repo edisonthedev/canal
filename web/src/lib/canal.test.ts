@@ -38,6 +38,16 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe("pairing", () => {
+  it("can be given up, closing the window", async () => {
+    const b = browser();
+    const stop = new AbortController();
+    const result = pair(b.host, reachable, CANAL, stop.signal);
+    stop.abort();
+    await expect(result).rejects.toMatchObject({ reason: "cancelled" });
+    expect(b.popup.closed).toBe(true);
+    expect(b.listeners.size).toBe(0);
+  });
+
   it("opens Canal's window naming this site", () => {
     const b = browser();
     void pair(b.host, reachable);
@@ -115,7 +125,7 @@ describe("requests", () => {
   it("sends the token with every call", async () => {
     const fetcher = answer(200, { connected: true, percent: 80, charge: "discharging", millivolts: 3900 });
     await expect(new CanalClient(TOKEN, fetcher).battery()).resolves.toMatchObject({ percent: 80 });
-    expect(fetcher).toHaveBeenCalledWith(`${CANAL}/api/battery`, { headers: { "X-Bridge-Token": TOKEN }, cache: "no-store" });
+    expect(fetcher).toHaveBeenCalledWith(`${CANAL}/api/battery`, { headers: { "X-Bridge-Token": TOKEN }, cache: "no-store", signal: expect.any(AbortSignal) });
   });
 
   it("posts JSON to end the pairing", async () => {
@@ -126,6 +136,7 @@ describe("requests", () => {
       body: "{}",
       headers: { "X-Bridge-Token": TOKEN, "Content-Type": "application/json" },
       cache: "no-store",
+      signal: expect.any(AbortSignal),
     });
   });
 
