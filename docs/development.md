@@ -163,6 +163,8 @@ canal.exe --allow-origin http://localhost:5173
 pnpm run preview
 ```
 
+Pushing to `main` publishes the built site to GitHub Pages, once the checks pass.
+
 `preview` serves the built site with its content security policy, which `pnpm run dev` leaves
 out. The port is fixed because Canal has to be told the exact origin.
 
