@@ -174,6 +174,12 @@ The headset is drawn only while there is one to control. Otherwise a red power s
 not connected, switched off, or Canal not answering. The app looks every 10 seconds while the
 headset is on and every 4 while waiting for it, and not at all while the page is hidden.
 
+A lost connection sorts itself out. Whatever could have made the screen untrue (an unanswered
+request, the headset switched off, a long absence) marks it stale, and everything is read again
+as soon as that is possible. If Canal was restarted, the app says so and asks to connect again.
+Reloading the tab keeps the pairing. The built site also keeps its own files with a service
+worker, so it opens without internet; to see a new build, reload once with a connection.
+
 The headset in the picture is an original model with no logos or textures. The Sound menu keeps
 the right ear cup solid and the Microphone menu keeps the mic; the rest of the headset turns to
 outlines. Each feature has an effect that shows only while its menu is open. The picture is drawn
