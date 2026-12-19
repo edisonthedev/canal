@@ -33,9 +33,21 @@ describe("a control", () => {
     expect(html).toContain(">-40<");
   });
 
-  it("offers Canal's choices, and keeps a current value that is not among them", () => {
+  it("shows a few choices as buttons, and keeps a current value that is not among them", () => {
     const html = draw({ kind: "choice", choices: ["Flat", "Music"] }, "Custom");
-    for (const name of ["Flat", "Music", "Custom"]) expect(html).toContain(`>${name}</option>`);
+    expect(html.match(/role="radio"/g)).toHaveLength(3);
+    expect(html).toMatch(/aria-checked="true"[^>]*>Custom</);
+  });
+
+  it("shows a long list as one button that opens a search", () => {
+    const html = draw({ kind: "choice", choices: Array.from({ length: 40 }, (_, i) => `Preset ${i}`) }, "Preset 7");
+    expect(html).not.toContain('role="radio"');
+    expect(html).toContain('aria-haspopup="listbox"');
+    expect(html).toContain("Preset 7");
+  });
+
+  it("uses a short name where the app has one, and Canal's label otherwise", () => {
+    expect(draw({ id: "x", kind: "toggle", label: "Something new" }, true)).toContain("Something new");
   });
 
   it("is ten bands for an equalizer, with a reset where Canal has one", () => {

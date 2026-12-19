@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "size": "node scripts/check-size.mjs",
+    "trim": "node scripts/trim-model.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
@@ -14,10 +15,14 @@
   "devDependencies": {
     "@sveltejs/ts-content-mapper": "0.2.1",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@types/three": "0.187.0",
     "svelte": "5.61.1",
     "svelte-check": "4.8.1",
     "typescript": "7.1.2",
     "vite": "8.4.4",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "three": "0.187.0"
   }
 }

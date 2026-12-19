@@ -1,0 +1,135 @@
+/* The whole look: one dark surface, one accent, the system font. */
+:root {
+  color-scheme: dark;
+  --bg: #0a0b0d;
+  --surface: #111316;
+  --surface-2: #171a1e;
+  --line: #1f2329;
+  --line-strong: #2b3038;
+  --track: #2a2f36;
+  --text: #e9ebee;
+  --dim: #878e98;
+  --accent: #5fd08a;
+  --danger: #ff7a70;
+  --radius: 14px;
+  font: 15px/1.5 "Segoe UI Variable Text", system-ui, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  padding: 0.45rem 0.95rem;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease;
+}
+
+button:hover:not(:disabled) {
+  background: rgb(255 255 255 / 5%);
+  border-color: #3a414b;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* Sliders: a thin track that fills up to the thumb. */
+input[type="range"] {
+  appearance: none;
+  height: 1.6rem;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--track) var(--fill, 0%));
+  border-radius: 999px;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  background: var(--text);
+  border: 0;
+  border-radius: 50%;
+  transition: transform 0.15s ease;
+}
+
+input[type="range"]:hover::-webkit-slider-thumb,
+input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.25);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  background: var(--track);
+  border-radius: 999px;
+}
+
+input[type="range"]::-moz-range-progress {
+  height: 4px;
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  background: var(--text);
+  border: 0;
+  border-radius: 50%;
+}
+
+input[type="range"]:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+/* Vertical sliders (the equalizer): a plain track running up. */
+input[type="range"][aria-label$="hertz"]::-webkit-slider-runnable-track {
+  width: 4px;
+  height: 100%;
+  background: var(--track);
+}
+
+input[type="range"][aria-label$="hertz"]::-webkit-slider-thumb {
+  margin-top: 0;
+  margin-left: -5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

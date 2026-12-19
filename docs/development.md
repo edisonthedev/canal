@@ -138,6 +138,43 @@ pnpm run preview
 `preview` serves the built site with its content security policy, which `pnpm run dev` leaves
 out. The port is fixed because Canal has to be told the exact origin.
 
+To work on the look without Canal or a headset, run `pnpm run dev` and open
+<http://localhost:5173/?demo>, or `?demo&off` for one that is switched off. It shows a pretend
+headset, and is left out of the built site.
+
+The headset is drawn only while there is one to control. Otherwise a red power sign says why:
+not connected, switched off, or Canal not answering. The app looks every 10 seconds while the
+headset is on and every 4 while waiting for it, and not at all while the page is hidden.
+
+The headset in the picture is an original model with no logos or textures. The Sound menu keeps
+the right ear cup solid and the Microphone menu keeps the mic; the rest of the headset turns to
+outlines. Each feature has an effect that shows only while its menu is open. The picture is drawn
+only while something is moving, and the effects come to rest a few seconds after the page was last
+touched.
+
+The whole model is `web/model/headset.full.glb`. The site ships `src/assets/headset.glb`, the same
+model without the triangles that no camera in the app can show, since the headset cannot be turned
+by hand. After changing the model or the camera views, rewrite it with:
+
+```sh
+pnpm run trim
+```
+
+`scripts/trim-model.test.mjs` fails if the two no longer draw the same from the app's views.
+
+A replacement for the full model has to be a plain glTF binary (the content security policy rules out the
+Draco, meshopt and KTX2 decoders), stay under the size budget that `pnpm run size` checks, and
+keep these names, which `src/scene/model.test.ts` verifies:
+
+| Name | What the app does with it |
+| --- | --- |
+| `anchor_sound`, `anchor_mic`, `anchor_headset` | places the three markers |
+| `fx_cup_L`, `fx_cup_R`, `fx_mic` | centres the effects on the cups and the mic |
+| material `light_cup` | the ring on each cup, red when the sound is muted |
+| material `light_mic` | the mic collar, red when the mic is muted |
+
+Its nodes may only be moved, not turned or scaled, which the trim relies on. It faces +z with y up, is about 2.2 units tall, and the wearer's left (the mic) is +x.
+
 ## Branches and commits
 
 `main` always builds and passes its tests. Work happens on a topic branch and is merged with a
@@ -146,7 +183,7 @@ work.
 
 | Branch prefix | For |
 | --- | --- |
-| `feature/` | new behaviour |
+| `feat/` | new behaviour |
 | `fix/` | bug fixes |
 | `security/` | hardening and safeguards |
 | `refactor/` | restructuring with no behaviour change |

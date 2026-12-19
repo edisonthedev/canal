@@ -8,6 +8,9 @@ const preset: Control = { id: "preset", group: "Sound", label: "Preset", kind: "
 const eq: Control = { id: "eq", group: "Sound", label: "Equalizer", kind: "eq", settle_ms: 150, resettable: true };
 const FLAT = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
+const ON = { connected: true, percent: 80, charge: "discharging", millivolts: 3900 };
+const OFF = { connected: false, percent: null, charge: "unknown", millivolts: 0 };
+
 const state = (values: Record<string, Value>, errors: Record<string, string> = {}): State => ({
   battery: { connected: true, percent: 80, charge: "discharging", millivolts: 3900 },
   values,
@@ -26,6 +29,7 @@ function canal() {
       return { ok: true, value };
     }),
     resetEq: vi.fn<Bridge["resetEq"]>(async () => ({ ok: true, value: FLAT })),
+    battery: vi.fn<Bridge["battery"]>(async () => ON),
   };
   return { bridge, sent };
 }
@@ -204,5 +208,65 @@ describe("losing Canal", () => {
     await settle(1000);
     expect(sent).toEqual([["volume", 60]]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("watching for the headset", () => {
+  it("is present after a reading that reached it, and unknown before", async () => {
+    const { bridge } = canal();
+    const headset = new Headset(bridge, vi.fn());
+    expect(headset.present).toBeNull();
+    await headset.refresh();
+    expect(headset.present).toBe(true);
+  });
+
+  it.each([OFF, { error: "no fresh reply (headset off or out of range?)" }])("takes two misses to call it off: %o", async (miss) => {
+    const { bridge, headset } = await connected();
+    bridge.battery.mockResolvedValue(miss);
+    await headset.check();
+    expect(headset.present).toBe(true);
+    await headset.check();
+    expect(headset.present).toBe(false);
+  });
+
+  it("is not thrown by a single bad reading", async () => {
+    const { bridge, headset } = await connected();
+    bridge.battery.mockResolvedValueOnce(OFF);
+    await headset.check();
+    await headset.check();
+    bridge.battery.mockResolvedValueOnce(OFF);
+    await headset.check();
+    expect(headset.present).toBe(true);
+  });
+
+  it("reads everything again when the headset comes back", async () => {
+    const { bridge, headset } = await connected();
+    bridge.battery.mockResolvedValue(OFF);
+    await headset.check();
+    await headset.check();
+    bridge.battery.mockResolvedValue(ON);
+    bridge.state.mockClear();
+    await headset.check();
+    expect(headset.present).toBe(true);
+    expect(bridge.state).toHaveBeenCalledOnce();
+  });
+
+  it("notices when Canal stops answering, and when it answers again", async () => {
+    const { bridge, headset } = await connected();
+    bridge.battery.mockRejectedValue(new TypeError("failed to fetch"));
+    await headset.check();
+    expect(headset.reachable).toBe(true);
+    await headset.check();
+    expect(headset.reachable).toBe(false);
+    bridge.battery.mockResolvedValue(ON);
+    await headset.check();
+    expect(headset.reachable).toBe(true);
+  });
+
+  it("reports that the pairing is over", async () => {
+    const { bridge, headset, lost } = await connected();
+    bridge.battery.mockRejectedValue(new NotPaired());
+    await headset.check();
+    expect(lost).toHaveBeenCalledOnce();
   });
 });
