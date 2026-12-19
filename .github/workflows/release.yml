@@ -1,0 +1,51 @@
+# Pushing a tag such as v1.0.0 builds that version and drafts a release with it. Nothing is
+# published until someone reads the draft and presses the button.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: Bridge
+    uses: ./.github/workflows/bridge.yml
+
+  draft:
+    name: Draft the release
+    needs: bridge
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: canal-windows
+          path: dist
+      - name: Check the tag matches the version, and take checksums
+        working-directory: dist
+        run: |
+          test -f "canal-setup-${GITHUB_REF_NAME#v}.exe" || { echo "The tag does not match the version in bridge/Cargo.toml"; exit 1; }
+          sha256sum canal-setup-*.exe canal.exe > SHA256SUMS
+      # Records that these files were built by this workflow from this commit:
+      # gh attestation verify <file> --repo <owner>/canal
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.exe
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<NOTES
+          Download **canal-setup-${GITHUB_REF_NAME#v}.exe** and run it. It installs for your account only and needs no administrator rights.
+
+          You need Razer Synapse installed and to have set up the headset once. Synapse does not have to be running.
+
+          The files are not code signed, so Windows may warn you. To check a download, compare it with SHA256SUMS, or run \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Canal ${GITHUB_REF_NAME#v}" --notes-file notes.md
