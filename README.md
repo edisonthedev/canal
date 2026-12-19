@@ -136,5 +136,7 @@ env.ps1    activates the project-local toolchain for one shell session
 Working and tested on the BlackShark V2 Pro (2020, USB `1532:0528`) on Windows 11. Still to
 come: a winget package, a per-app volume mixer, and a Linux backend.
 
+Canal is released under the [MIT license](LICENSE).
+
 Canal is a personal project and is not affiliated with or endorsed by Razer. "Razer",
 "BlackShark" and "THX" belong to their owners. No vendor files are included in this repository.
