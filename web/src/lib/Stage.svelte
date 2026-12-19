@@ -64,6 +64,7 @@
       <button
         type="button"
         class="marker"
+        data-part={marker.part}
         class:open
         class:away={!marker.facing && !open}
         class:home={view === "home"}
@@ -124,10 +125,9 @@
     width: 2.6rem;
     height: 2.6rem;
     color: var(--text);
-    background: rgb(17 19 22 / 78%);
+    background: rgb(17 19 22 / 88%);
     border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
     border-radius: 50%;
-    backdrop-filter: blur(8px);
     transition:
       transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1),
       background 0.2s ease,
@@ -187,6 +187,11 @@
   .marker:focus-visible .tag {
     opacity: 1;
     translate: 0 0;
+  }
+
+  /* An open marker is a close button: its name would only mislead. */
+  .marker.open .tag {
+    opacity: 0;
   }
 
   .away {

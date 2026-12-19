@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { cubicOut } from "svelte/easing";
   import { prefersReducedMotion } from "svelte/motion";
   import { fade, fly } from "svelte/transition";
@@ -181,8 +181,20 @@
 
   const toggle = (part: Part) => (open = open === part ? null : part);
 
+  let panel = $state<HTMLElement>();
+
+  /** Closing from inside the panel hands the keyboard back to the marker that opened it. */
+  async function close() {
+    const part = open;
+    const inside = panel?.contains(document.activeElement);
+    open = null;
+    if (!inside) return;
+    await tick();
+    document.querySelector<HTMLElement>(`.marker[data-part="${part}"]`)?.focus({ preventScroll: true });
+  }
+
   function keys(event: KeyboardEvent) {
-    if (event.key === "Escape" && !event.defaultPrevented) open = null;
+    if (event.key === "Escape" && !event.defaultPrevented && open) void close();
   }
 </script>
 
@@ -250,14 +262,14 @@
   {/if}
 
   {#if headset && current && screen === "ready"}
-    <aside class="panel" aria-label="{current.label} controls" transition:fly={{ x: narrow ? 0 : 40 * move, y: narrow ? 60 * move : 0, duration: 420 * move, easing: cubicOut }}>
+    <aside bind:this={panel} class="panel" aria-label="{current.label} controls" transition:fly={{ x: narrow ? 0 : 40 * move, y: narrow ? 60 * move : 0, duration: 420 * move, easing: cubicOut }}>
       <div class="switcher">
         {#each PARTS as part (part.part)}
           <button type="button" aria-pressed={part.part === open} aria-label={part.label} title={part.label} onclick={() => (open = part.part)}>
             <Icon name={part.icon} />
           </button>
         {/each}
-        <button type="button" class="shut" aria-label="Close" title="Close (Esc)" onclick={() => (open = null)}><Icon name="close" /></button>
+        <button type="button" class="shut" aria-label="Close" title="Close (Esc)" onclick={close}><Icon name="close" /></button>
       </div>
 
       {#if headset.held}
@@ -327,6 +339,8 @@
     align-items: center;
     justify-content: space-between;
     padding: 1.1rem 1.6rem;
+    /* The headset runs under the name and the battery when a menu is zoomed in: let it fade there. */
+    background: linear-gradient(var(--bg) 15%, transparent);
     pointer-events: none;
   }
 
@@ -514,10 +528,9 @@
     display: flex;
     gap: 0.25rem;
     padding: 0.25rem;
-    background: rgb(17 19 22 / 80%);
+    background: rgb(17 19 22 / 92%);
     border: 1px solid var(--line);
     border-radius: 999px;
-    backdrop-filter: blur(10px);
   }
 
   .switcher button {
@@ -545,8 +558,10 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-top: 0.6rem;
+    padding: 0.6rem 0 1.4rem;
     scrollbar-width: none;
+    /* Cards slide out of sight instead of being cut off. */
+    mask-image: linear-gradient(transparent, #000 0.6rem, #000 calc(100% - 1.4rem), transparent);
   }
 
   /* Shown only to someone who has pushed Canal to its limit: the controls drain of colour until
@@ -594,10 +609,9 @@
   .card {
     padding: 0.8rem 1rem;
     margin-bottom: 0.5rem;
-    background: rgb(17 19 22 / 82%);
+    background: rgb(17 19 22 / 92%);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    backdrop-filter: blur(10px);
   }
 
   /* The preset list opens over the equalizer below it. */
@@ -677,6 +691,11 @@
       left: 0.6rem;
       bottom: 0;
       width: auto;
+    }
+
+    header {
+      padding: 1rem 1.1rem 1.5rem;
+      background: linear-gradient(var(--bg) 50%, transparent);
     }
   }
 </style>

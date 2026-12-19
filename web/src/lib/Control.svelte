@@ -283,6 +283,11 @@
     gap: 0.4rem;
   }
 
+  .chips button {
+    flex: 1 0 auto;
+    padding-inline: 0.65rem;
+  }
+
   .chips button[aria-checked="true"] {
     color: #06130b;
     background: var(--accent);
