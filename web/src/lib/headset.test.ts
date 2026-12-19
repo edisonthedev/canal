@@ -1,0 +1,208 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NotPaired, type Control, type Outcome, type State, type Value } from "./canal";
+import { Headset, type Bridge } from "./headset.svelte.js";
+
+const toggle: Control = { id: "spatial", group: "Sound", label: "Spatial", kind: "toggle", settle_ms: 800 };
+const slider: Control = { id: "volume", group: "Sound", label: "Volume", kind: "slider", settle_ms: 80, min: 0, max: 100, step: 1 };
+const preset: Control = { id: "preset", group: "Sound", label: "Preset", kind: "choice", settle_ms: 1000, choices: ["Flat", "Music"] };
+const eq: Control = { id: "eq", group: "Sound", label: "Equalizer", kind: "eq", settle_ms: 150, resettable: true };
+const FLAT = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+const state = (values: Record<string, Value>, errors: Record<string, string> = {}): State => ({
+  battery: { connected: true, percent: 80, charge: "discharging", millivolts: 3900 },
+  values,
+  errors,
+});
+const START = () => state({ spatial: false, volume: 50, preset: "Flat", eq: FLAT });
+
+/** A Canal that accepts everything unless a test says otherwise. */
+function canal() {
+  const sent: [string, Value][] = [];
+  const bridge = {
+    controls: vi.fn<Bridge["controls"]>(async () => [toggle, slider, preset, eq]),
+    state: vi.fn<Bridge["state"]>(async () => START()),
+    set: vi.fn<Bridge["set"]>(async (id, value): Promise<Outcome> => {
+      sent.push([id, value]);
+      return { ok: true, value };
+    }),
+    resetEq: vi.fn<Bridge["resetEq"]>(async () => ({ ok: true, value: FLAT })),
+  };
+  return { bridge, sent };
+}
+
+async function connected() {
+  const fake = canal();
+  const lost = vi.fn();
+  const headset = new Headset(fake.bridge, lost);
+  await headset.refresh();
+  return { ...fake, lost, headset };
+}
+
+const settle = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const throttled = (ms: number): Outcome => ({ ok: false, error: "slow down", retry_after_ms: ms });
+
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => void vi.useRealTimers());
+
+describe("reading", () => {
+  it("shows what Canal reports, including what could not be read", async () => {
+    const { bridge, headset } = await connected();
+    expect(headset.values).toMatchObject({ spatial: false, volume: 50 });
+    expect(headset.battery).toMatchObject({ percent: 80 });
+    bridge.state.mockResolvedValueOnce(state({ spatial: true }, { volume: "headset is off" }));
+    await headset.refresh();
+    expect(headset.values.spatial).toBe(true);
+    expect(headset.errors.volume).toBe("headset is off");
+  });
+
+  it("fetches the control list again if the first attempt failed", async () => {
+    const { bridge } = canal();
+    bridge.controls.mockRejectedValueOnce(new TypeError("failed to fetch"));
+    const headset = new Headset(bridge, vi.fn());
+    await expect(headset.refresh()).rejects.toThrow();
+    expect(headset.reading).toBe(false);
+    await headset.refresh();
+    await headset.refresh();
+    expect(headset.controls).toHaveLength(4);
+    expect(bridge.controls).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not overwrite something the user changed while it was reading", async () => {
+    const { bridge, headset } = await connected();
+    let answer!: (s: State) => void;
+    bridge.state.mockReturnValueOnce(new Promise<State>((resolve) => (answer = resolve)));
+    const reading = headset.refresh();
+    headset.preview("volume", 70);
+    answer(START());
+    await reading;
+    expect(headset.values.volume).toBe(70);
+  });
+});
+
+describe("switches", () => {
+  it("lock while Canal applies them and ignore presses meanwhile", async () => {
+    const { sent, headset } = await connected();
+    headset.change(toggle, true);
+    headset.change(toggle, false);
+    await settle(0);
+    expect(headset.locked.spatial).toBe(true);
+    await settle(799);
+    headset.change(toggle, false);
+    expect(sent).toEqual([["spatial", true]]);
+    await settle(1);
+    expect(headset.locked.spatial).toBe(false);
+    expect(headset.values.spatial).toBe(true);
+  });
+
+  it("show what the device reports, not what was asked", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockResolvedValueOnce({ ok: true, value: false });
+    headset.change(toggle, true);
+    await settle(0);
+    expect(headset.values.spatial).toBe(false);
+  });
+
+  it("go back and are not retried when Canal refuses", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockResolvedValueOnce(throttled(3000));
+    headset.change(toggle, true);
+    await settle(0);
+    expect(headset.values.spatial).toBe(false);
+    expect(headset.errors.spatial).toBe("slow down");
+    await settle(2999);
+    expect(headset.locked.spatial).toBe(true);
+    await settle(1);
+    expect(headset.locked.spatial).toBe(false);
+    expect(bridge.set).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("sliders", () => {
+  it("send only the newest position once the control has settled", async () => {
+    const { sent, headset } = await connected();
+    for (const value of [51, 52, 53, 60]) headset.change(slider, value);
+    await settle(0);
+    expect(headset.values.volume).toBe(60);
+    await settle(1000);
+    expect(sent).toEqual([["volume", 51], ["volume", 60]]);
+    expect(headset.locked.volume).toBe(false);
+  });
+
+  it("try again after being paced, with the newest position", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockResolvedValueOnce(throttled(500));
+    headset.change(slider, 60);
+    await settle(0);
+    headset.change(slider, 65);
+    await settle(499);
+    expect(bridge.set).toHaveBeenCalledTimes(1);
+    await settle(1);
+    expect(bridge.set).toHaveBeenLastCalledWith("volume", 65);
+    expect(headset.errors.volume).toBe("");
+  });
+
+  it("go back when the change fails for good", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockResolvedValueOnce({ ok: false, error: "the headset did not answer" });
+    headset.change(slider, 90);
+    headset.change(slider, 95);
+    await settle(1000);
+    expect(headset.values.volume).toBe(50);
+    expect(headset.errors.volume).toBe("the headset did not answer");
+    expect(bridge.set).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("presets and the equalizer", () => {
+  it("read everything again after a preset changes", async () => {
+    const { bridge, headset } = await connected();
+    bridge.state.mockResolvedValueOnce(state({ preset: "Music", eq: [3, 2, 1, 0, 0, 0, 0, 1, 2, 3] }));
+    headset.change(preset, "Music");
+    await settle(0);
+    expect(bridge.state).toHaveBeenCalledTimes(2);
+    expect(headset.values.eq).toEqual([3, 2, 1, 0, 0, 0, 0, 1, 2, 3]);
+  });
+
+  it("do not take band changes while a reset is running", async () => {
+    const { sent, headset } = await connected();
+    const reset = headset.resetEq(eq);
+    headset.change(eq, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    await reset;
+    await settle(150);
+    expect(sent).toEqual([]);
+    expect(headset.locked.eq).toBe(false);
+  });
+});
+
+describe("losing Canal", () => {
+  it("says so and puts the control back when it cannot be reached", async () => {
+    const { bridge, lost, headset } = await connected();
+    bridge.set.mockRejectedValueOnce(new TypeError("failed to fetch"));
+    headset.change(toggle, true);
+    await settle(0);
+    expect(headset.values.spatial).toBe(false);
+    expect(headset.errors.spatial).toBe("Could not reach Canal.");
+    expect(headset.locked.spatial).toBe(false);
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it("reports that the pairing is over", async () => {
+    const { bridge, lost, headset } = await connected();
+    bridge.set.mockRejectedValueOnce(new NotPaired());
+    headset.change(toggle, true);
+    await settle(0);
+    expect(lost).toHaveBeenCalledOnce();
+  });
+
+  it("sends nothing more once closed", async () => {
+    const { sent, headset } = await connected();
+    headset.change(slider, 60);
+    headset.change(slider, 70);
+    await settle(0);
+    headset.close();
+    headset.change(toggle, true);
+    await settle(1000);
+    expect(sent).toEqual([["volume", 60]]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
