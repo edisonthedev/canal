@@ -7,7 +7,7 @@
 import { ACESFilmicToneMapping, DirectionalLight, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import type { Effect } from "./effects-map";
 import { buildEffects } from "./effects";
-import { ACCENT, DANGER, buildHeadset } from "./model";
+import { ACCENT, DANGER, loadHeadset, type Anchors } from "./model";
 import { VIEWS, approach, fit, type Part, type Pose, type View } from "./motion";
 
 /** Where a part of the headset is on the canvas, in CSS pixels, and whether it faces the camera. */
@@ -36,23 +36,31 @@ const LIVELY_SECONDS = 6;
 /** Effects alone are drawn at half rate; nobody can tell and it halves the work. */
 const AMBIENT_FRAME_MS = 32;
 
-const ANCHORS: { part: Part; at: Vector3; facing: Vector3 }[] = [
-  { part: "sound", at: new Vector3(-1.13, -0.45, 0), facing: new Vector3(-1, 0, 0) },
-  { part: "mic", at: new Vector3(0.42, -1.0, 0.86), facing: new Vector3(0.2, 0, 1) },
-  { part: "headset", at: new Vector3(0, 1.12, 0), facing: new Vector3(0, 1, 0.4) },
+/** A marker for each part: where it sits on the model and which way that surface looks. */
+const markersOn = (anchors: Anchors): { part: Part; at: Vector3; facing: Vector3 }[] => [
+  { part: "sound", at: anchors.sound, facing: new Vector3(-1, 0, 0) },
+  { part: "mic", at: anchors.mic, facing: new Vector3(0.2, 0, 1) },
+  { part: "headset", at: anchors.headset, facing: new Vector3(0, 1, 0.4) },
 ];
 
-/** Throws if the browser cannot give a WebGL2 context; the app carries on without the picture. */
-export function createScene(canvas: HTMLCanvasElement, first: View, still: boolean, onMarkers: (markers: Marker[]) => void): Scene3D {
+/**
+ * Fails if the browser cannot give a WebGL2 context or the model cannot be loaded; the app
+ * carries on without the picture.
+ */
+export async function createScene(canvas: HTMLCanvasElement, first: View, still: boolean, onMarkers: (markers: Marker[]) => void): Promise<Scene3D> {
   const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "low-power" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.toneMapping = ACESFilmicToneMapping;
 
   const scene = new Scene();
   const camera = new PerspectiveCamera(30, 1, 0.1, 40);
-  const model = buildHeadset();
+  const model = await loadHeadset().catch((error: unknown) => {
+    renderer.dispose();
+    throw error;
+  });
   scene.add(model.root);
-  const effects = buildEffects(model.root, ANCHORS[1]!.at, ACCENT);
+  const effects = buildEffects(model.root, model.anchors, ACCENT);
+  const anchored = markersOn(model.anchors);
 
   scene.add(new HemisphereLight(0xdde6ff, 0x171a20, 2.4));
   const key = new DirectionalLight(0xffffff, 3.2);
@@ -148,7 +156,7 @@ export function createScene(canvas: HTMLCanvasElement, first: View, still: boole
     // Room left once a panel has taken its share: fit the headset to that.
     const roomWidth = width * (1 - 2 * shift.x);
     const roomHeight = height * (1 - 2 * shift.y);
-    const distance = fit(pose.distance, roomWidth / Math.max(roomHeight, 1)) / (1 - 1.6 * shift.y);
+    const distance = fit(pose.distance, roomWidth / Math.max(roomHeight, 1)) / (1 - 1.75 * shift.y);
     camera.setViewOffset(width, height, shift.x * width, shift.y * height, width, height);
     camera.position.set(target.x, target.y, target.z + distance);
     camera.lookAt(target);
@@ -168,7 +176,7 @@ export function createScene(canvas: HTMLCanvasElement, first: View, still: boole
   }
 
   function mark(width: number, height: number): void {
-    const markers = ANCHORS.map(({ part, at, facing }) => {
+    const markers = anchored.map(({ part, at, facing }) => {
       point.copy(at).applyMatrix4(model.root.matrixWorld);
       normal.copy(facing).applyQuaternion(model.root.quaternion).normalize();
       toCamera.copy(camera.position).sub(point).normalize();

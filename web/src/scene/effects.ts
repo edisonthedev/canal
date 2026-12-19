@@ -36,7 +36,18 @@ const SHOWN: Record<View, Record<Place, number>> = {
   mic: { near: 0, far: 0, mic: 1 },
 };
 
-export function buildEffects(root: Group, mic: Vector3, accent: number): Effects {
+/** How much the shapes grow to clear the cups and the mic foam. */
+const CUP_FIT = 1.15;
+const MIC_FIT = 1.3;
+
+/** Where the model's cups and mic are: the wearer's right cup, the left one, and the mic foam. */
+export interface Places {
+  cupNear: Vector3;
+  cupFar: Vector3;
+  micCentre: Vector3;
+}
+
+export function buildEffects(root: Group, at: Places, accent: number): Effects {
   const geometries: BufferGeometry[] = [];
   const all: Material[] = [];
   const keep = <T extends BufferGeometry>(geometry: T): T => (geometries.push(geometry), geometry);
@@ -59,18 +70,21 @@ export function buildEffects(root: Group, mic: Vector3, accent: number): Effects
   const cups = () =>
     [-1, 1].map((side) => {
       const group = new Group();
-      group.position.set(side * 0.9, -0.45, 0);
+      group.position.copy(side < 0 ? at.cupNear : at.cupFar);
+      group.position.x += side * 0.08;
       group.scale.x = side;
       group.userData.place = side < 0 ? "near" : "far";
       group.userData.side = side;
+      group.userData.fit = CUP_FIT;
       root.add(group);
       return group;
     });
   const atMic = () => {
     const group = new Group();
-    group.position.copy(mic);
+    group.position.copy(at.micCentre);
     group.userData.place = "mic";
     group.userData.side = 1;
+    group.userData.fit = MIC_FIT;
     root.add(group);
     return group;
   };
@@ -172,24 +186,27 @@ export function buildEffects(root: Group, mic: Vector3, accent: number): Effects
     return rig([group], [set.entry], (time) => set.object.rotation.set(time * 0.2, time * 0.45, 0));
   }
 
-  /** Two hoops at the mouth of the mic: a gate. */
+  /** Two hoops, ahead of and behind the foam, across the boom: a gate. */
   function gate(): Rig {
     const material = glow(0.8);
     const group = atMic();
-    for (const offset of [-0.14, 0.14]) {
-      const ring = arc(0.14, 0.007, Math.PI * 2, material.material);
-      ring.rotation.y = Math.PI / 2;
-      ring.position.x = offset;
+    for (const offset of [-0.17, 0.17]) {
+      const ring = arc(0.17, 0.007, Math.PI * 2, material.material);
+      ring.position.z = offset;
       group.add(ring);
     }
-    return rig([group], [material], (time) => group.children.forEach((c, i) => (c.position.x = (i ? 1 : -1) * (0.14 + 0.02 * Math.sin(time * 2.6)))));
+    return rig([group], [material], (time) => group.children.forEach((c, i) => (c.position.z = (i ? 1 : -1) * (0.17 + 0.02 * Math.sin(time * 2.6)))));
   }
 
   function micLevel(): Rig {
     const group = atMic();
     const set = dots(circle(22, 0.33), 0.026, 0.8);
-    group.add(set.object);
-    return rig([group], [set.entry], (time) => (set.object.rotation.x = -time * 0.3));
+    // Stood across the boom, which points forward, and turned about it.
+    set.object.rotation.y = Math.PI / 2;
+    const spinner = new Group();
+    spinner.add(set.object);
+    group.add(spinner);
+    return rig([group], [set.entry], (time) => (spinner.rotation.z = -time * 0.3));
   }
 
   const rigs: Record<Effect, Rig> = { spatial: spatial(), bass: bass(), level: level(), clarity: clarity(), voice: voice(), noise: noise(), gate: gate(), micLevel: micLevel() };
@@ -220,7 +237,7 @@ export function buildEffects(root: Group, mic: Vector3, accent: number): Effects
           const place = group.userData.place as Place;
           group.visible = r.presence > 0 && room[place] > 0;
           // The burst: starts a little large and settles into place.
-          const size = (1 + r.burst * 0.35) * room[place];
+          const size = (1 + r.burst * 0.35) * room[place] * (group.userData.fit as number);
           // The side is kept apart: a group drawn in to nothing has no sign left to read it from.
           group.scale.set((group.userData.side as number) * size, size, size);
         }

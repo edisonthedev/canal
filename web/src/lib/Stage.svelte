@@ -28,10 +28,14 @@
 
   onMount(() => {
     let gone = false;
-    // The 3D library is the biggest part of the app, so it loads after the page is usable.
+    // The 3D library and the model are the biggest part of the app, so they load after the page is usable.
     import("../scene/stage")
-      .then(({ createScene }) => {
-        if (!gone) scene = createScene(canvas, view, prefersReducedMotion.current, (next) => (markers = next));
+      .then(async ({ createScene }) => {
+        if (gone) return;
+        const made = await createScene(canvas, view, prefersReducedMotion.current, (next) => (markers = next));
+        // The page may have been left while the model was still arriving.
+        if (gone) made.dispose();
+        else scene = made;
       })
       .catch(() => onfail?.());
     return () => {

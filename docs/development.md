@@ -141,9 +141,22 @@ out. The port is fixed because Canal has to be told the exact origin.
 To work on the look without Canal or a headset, run `pnpm run dev` and open
 <http://localhost:5173/?demo>. It shows a pretend headset, and is left out of the built site.
 
-The headset in the picture is built in code (`src/scene/`), so there is no model file to
-download. It draws only while something is moving: the effects around it come to rest a few
+The headset in the picture is `src/assets/headset.glb`, an original model with no logos or
+textures. It draws only while something is moving: the effects around it come to rest a few
 seconds after the page was last touched.
+
+A replacement model has to be a plain glTF binary (the content security policy rules out the
+Draco, meshopt and KTX2 decoders), stay under the size budget that `pnpm run size` checks, and
+keep these names, which `src/scene/model.test.ts` verifies:
+
+| Name | What the app does with it |
+| --- | --- |
+| `anchor_sound`, `anchor_mic`, `anchor_headset` | places the three markers |
+| `fx_cup_L`, `fx_cup_R`, `fx_mic` | centres the effects on the cups and the mic |
+| material `light_cup` | the ring on each cup, red when the sound is muted |
+| material `light_mic` | the mic collar, red when the mic is muted |
+
+It faces +z with y up, is about 2.2 units tall, and the wearer's left (the mic) is +x.
 
 ## Branches and commits
 

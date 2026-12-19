@@ -19,10 +19,10 @@ export interface Pose {
  * cup, the mic and the headband are all in sight, each with its marker.
  */
 export const VIEWS: Record<View, Pose> = {
-  home: { yaw: 0.45, pitch: 0.1, distance: 6.3, x: 0, y: -0.02, z: 0 },
-  sound: { yaw: 1.12, pitch: 0.08, distance: 5.2, x: -0.75, y: -0.4, z: 0 },
-  mic: { yaw: -0.55, pitch: 0.1, distance: 4.4, x: 0.55, y: -0.8, z: 0.55 },
-  headset: { yaw: 0.25, pitch: 0.5, distance: 6.6, x: 0, y: -0.02, z: 0 },
+  home: { yaw: 0.45, pitch: 0.1, distance: 6.4, x: 0, y: -0.18, z: 0.15 },
+  sound: { yaw: 1.12, pitch: 0.08, distance: 5.6, x: -0.75, y: -0.42, z: 0 },
+  mic: { yaw: -0.8, pitch: 0.12, distance: 4.9, x: 0.45, y: -0.68, z: 1.1 },
+  headset: { yaw: 0.25, pitch: 0.45, distance: 7.1, x: 0, y: -0.2, z: 0.4 },
 };
 
 /**
