@@ -117,7 +117,12 @@ export function buildFocus(model: Object3D): Focus {
 
     const creases = new EdgesGeometry(geometry, CREASE_DEGREES);
     geometries.push(creases);
-    mesh.add(mask, new LineSegments(creases, strokes[region]), new Mesh(geometry, outlines[region]));
+    const stroke = new LineSegments(creases, strokes[region]);
+    const rim = new Mesh(geometry, outlines[region]);
+    // Over the fading surfaces, always. Left to sorting by distance, the order, and so the blend,
+    // would change with the shape of each part.
+    stroke.renderOrder = rim.renderOrder = 2;
+    mesh.add(mask, stroke, rim);
   }
 
   return {
