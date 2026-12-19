@@ -37,9 +37,17 @@ const SWITCH_WINDOW_S: usize = 8;
 const CHANGES_PER_SECOND: usize = 9;
 const FAILURES_BEFORE_REST: usize = 10;
 const REST_S: usize = 11;
+const COOL_PER_MIN: usize = 12;
+const WARM_AT: usize = 13;
+const HOT_AT: usize = 14;
+const HOLD_AT: usize = 15;
+const WARM_GAP_MS: usize = 16;
+const HOT_GAP_MS: usize = 17;
+const HOLD_S: usize = 18;
 
-/// Grace times are in milliseconds, windows and rests in seconds, the rest are counts.
-pub const KNOBS: [Knob; 12] = [
+/// Grace times and gaps are in milliseconds, windows, rests and holds in seconds, the rest are
+/// counts.
+pub const KNOBS: [Knob; 19] = [
     // Grace time after a change, per kind of control. Sliders stay draggable at about 12 a second.
     knob("slider_ms", 80, 40, 500),
     knob("eq_ms", 150, 60, 1000),
@@ -49,12 +57,21 @@ pub const KNOBS: [Knob; 12] = [
     knob("hid_ms", 1000, 600, 10_000),  // written to the headset's own memory, which has limited endurance
     knob("eq_reset_ms", 1000, 600, 5000),
     // Shared budgets.
-    knob("switches_per_window", 8, 2, 20),
+    knob("switches_per_window", 12, 2, 20),
     knob("switch_window_s", 5, 2, 30),
     knob("changes_per_second", 12, 4, 24),
     // After this many engine failures in a row, the THX engine is left alone for a while.
     knob("failures_before_rest", 3, 2, 10),
     knob("rest_s", 10, 5, 60),
+    // The ladder for someone who keeps on: see `Governor` in controls.rs. Heat drains at this
+    // rate, and the three thresholds cannot cross because their ranges do not overlap.
+    knob("cool_per_min", 60, 30, 120),
+    knob("warm_at", 12, 10, 15),
+    knob("hot_at", 18, 16, 23),
+    knob("hold_at", 28, 24, 60),
+    knob("warm_gap_ms", 1200, 600, 5000),
+    knob("hot_gap_ms", 2000, 1200, 8000),
+    knob("hold_s", 8, 3, 30),
 ];
 
 pub struct Tuning {
@@ -132,6 +149,27 @@ impl Tuning {
     pub fn rest(&self) -> Duration {
         Duration::from_secs(self.values[REST_S])
     }
+    pub fn cooling_per_second(&self) -> f64 {
+        self.values[COOL_PER_MIN] as f64 / 60.0
+    }
+    pub fn warm_at(&self) -> f64 {
+        self.values[WARM_AT] as f64
+    }
+    pub fn hot_at(&self) -> f64 {
+        self.values[HOT_AT] as f64
+    }
+    pub fn hold_at(&self) -> f64 {
+        self.values[HOLD_AT] as f64
+    }
+    pub fn warm_gap(&self) -> Duration {
+        self.ms(WARM_GAP_MS)
+    }
+    pub fn hot_gap(&self) -> Duration {
+        self.ms(HOT_GAP_MS)
+    }
+    pub fn hold(&self) -> Duration {
+        Duration::from_secs(self.values[HOLD_S])
+    }
 }
 
 static IN_EFFECT: OnceLock<Tuning> = OnceLock::new();
@@ -167,11 +205,14 @@ mod tests {
         assert_eq!(t.preset(), Duration::from_millis(1000));
         assert_eq!(t.hid(), Duration::from_millis(1000));
         assert_eq!(t.eq_reset(), Duration::from_millis(1000));
-        assert_eq!(t.switches_per_window(), 8);
+        assert_eq!(t.switches_per_window(), 12);
         assert_eq!(t.switch_window(), Duration::from_secs(5));
         assert_eq!(t.changes_per_second(), 12);
         assert_eq!(t.failures_before_rest(), 3);
         assert_eq!(t.rest(), Duration::from_secs(10));
+        assert_eq!(t.cooling_per_second(), 1.0);
+        assert_eq!((t.warm_at(), t.hot_at(), t.hold_at()), (12.0, 18.0, 28.0));
+        assert_eq!((t.warm_gap(), t.hot_gap(), t.hold()), (Duration::from_millis(1200), Duration::from_millis(2000), Duration::from_secs(8)));
     }
 
     #[test]

@@ -15,7 +15,7 @@
 //!   * At most 8 connections are handled at once; the rest are dropped.
 //! Idle cost: the process just blocks in accept(); threads exist only while a request is running.
 
-use crate::controls::{App, Fail};
+use crate::controls::{App, Fail, Pace};
 use crate::json::{self, Json};
 use crate::pairing::{ct_eq, percent_decode, Pairing, Refusal};
 use std::io::{Read, Write};
@@ -169,8 +169,14 @@ pub fn serve(port: u16, allowed_origin: Option<String>) -> Result<(), String> {
                     Job::Controls => (200, app.controls_json()),
                     Job::State => (200, app.state_json()),
                     Job::Battery => (200, app.battery_json()),
-                    Job::Set(id, v) => reply(app.set(&id, &v)),
-                    Job::ResetEq(id) => reply(app.reset_eq(&id)),
+                    Job::Set(id, v) => {
+                        let done = app.set(&id, &v);
+                        reply(done, app.pace())
+                    }
+                    Job::ResetEq(id) => {
+                        let done = app.reset_eq(&id);
+                        reply(done, app.pace())
+                    }
                     Job::Shutdown => {
                         app.shutdown();
                         (200, "{\"ok\":true}".to_string())
@@ -206,12 +212,14 @@ fn error_body(e: &str) -> String {
 }
 
 /// A throttled request gets HTTP 429 and says how long to wait; every other outcome keeps the
-/// plain `ok` / `error` body with status 200 that clients already understand.
-fn reply(r: Result<String, Fail>) -> Answer {
+/// plain `ok` / `error` body with status 200 that clients already understand. While the ladder is
+/// pressing, the answer also says how hard, so a page can show it.
+fn reply(r: Result<String, Fail>, pace: Pace) -> Answer {
+    let pace = if pace.level == 0 { String::new() } else { format!(",\"pace\":{{\"level\":{},\"hold_ms\":{}}}", pace.level, pace.hold.as_millis()) };
     match r {
-        Ok(v) => (200, format!("{{\"ok\":true,\"value\":{v}}}")),
-        Err(Fail { message, retry_after_ms: Some(ms) }) => (429, format!("{{\"ok\":false,\"error\":{},\"retry_after_ms\":{ms}}}", json::quote(&message))),
-        Err(f) => (200, error_body(&f.message)),
+        Ok(v) => (200, format!("{{\"ok\":true,\"value\":{v}{pace}}}")),
+        Err(Fail { message, retry_after_ms: Some(ms) }) => (429, format!("{{\"ok\":false,\"error\":{},\"retry_after_ms\":{ms}{pace}}}", json::quote(&message))),
+        Err(f) => (200, format!("{{\"ok\":false,\"error\":{}{pace}}}", json::quote(&f.message))),
     }
 }
 
