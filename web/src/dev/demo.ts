@@ -142,5 +142,6 @@ export function demoSession() {
       return paced(id, flat, 200, () => void (values[id] = flat));
     },
     unpair: () => later(undefined, 50),
+    stop: () => later(undefined, 200),
   };
 }

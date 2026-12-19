@@ -200,6 +200,12 @@ export class CanalClient {
     return (await this.#call("/api/eq_reset", { id })) as Outcome;
   }
 
+  /** Closes Canal on this computer. A web page cannot start it again by itself: see the `canal:` link. */
+  async stop(): Promise<void> {
+    const answer = (await this.#call("/api/quit", {})) as { ok?: unknown };
+    if (answer.ok !== true) throw new Error("Canal did not stop");
+  }
+
   /** Ends the pairing on Canal's side; the token stops working. */
   async unpair(): Promise<void> {
     await this.#call("/api/unpair", {});
