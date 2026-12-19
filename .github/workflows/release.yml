@@ -1,4 +1,4 @@
-# Pushing a tag such as v1.0.0 builds that version and drafts a release with it. Nothing is
+# Pushing a tag such as v0.9.0 builds that version and drafts a release with it. Nothing is
 # published until someone reads the draft and presses the button.
 name: Release
 
