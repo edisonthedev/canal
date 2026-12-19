@@ -249,6 +249,8 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
       effects.dispose();
       model.dispose();
       renderer.dispose();
+      // The picture comes and goes with the headset; give the graphics context back each time.
+      renderer.forceContextLoss();
     },
   };
 }

@@ -80,10 +80,17 @@ const values: Record<string, Value> = {
 
 const later = <T>(result: T, ms: number) => new Promise<T>((resolve) => setTimeout(() => resolve(result), ms));
 
+/** `?demo&off` shows the app with the pretend headset switched off. */
 export function demoSession() {
+  // Read each time, so the address can be changed to switch it off and on while the app is open.
+  const battery = () => {
+    const on = !new URLSearchParams(location.search).has("off");
+    return { connected: on, percent: on ? 78 : null, charge: "discharging", millivolts: on ? 3900 : 0 };
+  };
   return {
+    battery: () => later(battery(), 200),
     controls: () => later(CONTROLS, 60),
-    state: () => later<State>({ battery: { connected: true, percent: 78, charge: "discharging", millivolts: 3900 }, values: { ...values }, errors: {} }, 700),
+    state: () => later<State>({ battery: battery(), values: { ...values }, errors: {} }, 700),
     set: (id: string, value: Value) => {
       values[id] = value;
       return later<Outcome>({ ok: true, value }, 120);

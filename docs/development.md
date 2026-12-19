@@ -139,7 +139,12 @@ pnpm run preview
 out. The port is fixed because Canal has to be told the exact origin.
 
 To work on the look without Canal or a headset, run `pnpm run dev` and open
-<http://localhost:5173/?demo>. It shows a pretend headset, and is left out of the built site.
+<http://localhost:5173/?demo>, or `?demo&off` for one that is switched off. It shows a pretend
+headset, and is left out of the built site.
+
+The headset is drawn only while there is one to control. Otherwise a red power sign says why:
+not connected, switched off, or Canal not answering. The app looks every 10 seconds while the
+headset is on and every 4 while waiting for it, and not at all while the page is hidden.
 
 The headset in the picture is `src/assets/headset.glb`, an original model with no logos or
 textures. The Sound menu keeps the right ear cup solid and the Microphone menu keeps the mic; the rest

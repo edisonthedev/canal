@@ -33,6 +33,8 @@
   let width = $state(1200);
   let spatialBefore = false;
 
+  /** The headset is drawn only when there is one to control; otherwise the power sign says why not. */
+  const screen = $derived(!headset ? "disconnected" : !headset.reachable ? "unreachable" : headset.present === null ? "checking" : headset.present ? "ready" : "off");
   const current = $derived(PARTS.find((p) => p.part === open));
   const sections = $derived(headset && current ? arrange(headset.controls.filter((control) => control.group === current.group)) : []);
   const effects = $derived(headset ? activeEffects(headset.values) : []);
@@ -43,6 +45,31 @@
   const narrow = $derived(width <= 820);
   const shiftX = $derived(open && !narrow ? Math.min(432, width * 0.46) / width / 2 : 0);
   const shiftY = $derived(open && narrow ? 0.23 : 0);
+
+  // Watch for the headset being switched off or on: sooner while it is being waited for. Nothing is
+  // asked while the page is out of sight.
+  $effect(() => {
+    const watched = headset;
+    if (!watched) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const wait = () => {
+      timer = setTimeout(async () => {
+        if (!document.hidden) await watched.check();
+        if (!stopped) wait();
+      }, untrack(() => (watched.present && watched.reachable ? 10_000 : 4_000)));
+    };
+    wait();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  });
+
+  // A panel has nothing to act on once the headset is gone.
+  $effect(() => {
+    if (screen !== "ready") open = null;
+  });
 
   // A ring of sound leaves the cups when spatial audio comes on.
   $effect(() => {
@@ -124,13 +151,17 @@
 <svelte:window bind:innerWidth={width} onkeydown={keys} />
 
 <div class="app">
-  <Stage view={open ?? "home"} {shiftX} {shiftY} {effects} {soundMuted} {micMuted} {pulses} onpick={headset ? toggle : undefined} onfail={() => (flat = true)} />
+  {#if screen === "ready"}
+    <div transition:fade={{ duration: 400 * move }}>
+      <Stage view={open ?? "home"} {shiftX} {shiftY} {effects} {soundMuted} {micMuted} {pulses} onpick={toggle} onfail={() => (flat = true)} />
+    </div>
+  {/if}
 
   <header>
     <span class="brand">canal</span>
     {#if headset}
       <div class="actions" in:fade={{ duration: 300 * move }}>
-        {#if headset.battery}
+        {#if headset.battery && screen === "ready"}
           {@const battery = describe(headset.battery)}
           <span class="battery" class:low={battery.percent !== null && battery.percent <= 15} title="Headset battery">
             {#if battery.charging}<Icon name="bolt" />{/if}
@@ -150,10 +181,19 @@
     {/if}
   </header>
 
-  {#if !headset}
-    <section class="welcome" in:fade={{ duration: 400 * move }}>
-      <button type="button" class="primary" onclick={connect} disabled={busy}>{busy ? "Allow it in the window…" : "Connect"}</button>
-      <p>Needs Canal running on this computer</p>
+  {#if screen !== "ready"}
+    <section class="absent" in:fade={{ duration: 400 * move }}>
+      <span class="power" class:checking={screen === "checking"}><Icon name="power" size={56} /></span>
+      <div class="below">
+        {#if screen === "disconnected"}
+          <button type="button" class="primary" onclick={connect} disabled={busy}>{busy ? "Allow it in the window…" : "Connect"}</button>
+          <p>Needs Canal running on this computer</p>
+        {:else if screen === "off"}
+          <p role="status">Headset is off</p>
+        {:else if screen === "unreachable"}
+          <p role="status">Canal is not answering</p>
+        {/if}
+      </div>
     </section>
   {:else if flat && !open}
     <!-- Without 3D there is nothing to click on, so offer the three parts as buttons. -->
@@ -164,7 +204,7 @@
     </nav>
   {/if}
 
-  {#if headset && current}
+  {#if headset && current && screen === "ready"}
     <aside class="panel" aria-label="{current.label} controls" transition:fly={{ x: narrow ? 0 : 40 * move, y: narrow ? 60 * move : 0, duration: 420 * move, easing: cubicOut }}>
       <div class="switcher">
         {#each PARTS as part (part.part)}
@@ -299,21 +339,56 @@
     }
   }
 
-  .welcome {
+  /* The sign stays in the middle; what can be done about it sits underneath. */
+  .absent {
     position: absolute;
-    inset: auto 0 9vh 0;
+    inset: 0;
+    display: grid;
+    grid-template-rows: 1fr auto 1fr;
+    justify-items: center;
     text-align: center;
-    pointer-events: none;
   }
 
-  .welcome button {
-    pointer-events: auto;
+  .below {
+    grid-row: 3;
+    align-self: start;
+    display: grid;
+    justify-items: center;
+    gap: 0.8rem;
+    padding-top: 1.2rem;
   }
 
-  .welcome p {
-    margin: 0.8rem 0 0;
+  .below p {
+    margin: 0;
     font-size: 0.85rem;
     color: var(--dim);
+  }
+
+  .power {
+    grid-row: 2;
+    display: grid;
+    place-items: center;
+    width: 8rem;
+    height: 8rem;
+    color: var(--danger);
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--danger) 16%, transparent), transparent);
+    border-radius: 50%;
+    filter: drop-shadow(0 0 10px color-mix(in srgb, var(--danger) 55%, transparent));
+    /* Breathes a few times to be noticed, then keeps still. */
+    animation: breathe 2.6s ease-in-out 3;
+  }
+
+  .power.checking {
+    color: var(--dim);
+    background: none;
+    filter: none;
+    animation: breathe 1.4s ease-in-out infinite;
+  }
+
+  @keyframes breathe {
+    50% {
+      opacity: 0.55;
+    }
   }
 
   .primary {

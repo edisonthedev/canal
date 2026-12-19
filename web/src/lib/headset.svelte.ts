@@ -9,7 +9,7 @@
 
 import { NotPaired, type Battery, type CanalClient, type Control, type Value } from "./canal";
 
-export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq">;
+export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq" | "battery">;
 
 const UNREACHABLE = "Could not reach Canal.";
 
@@ -21,6 +21,11 @@ export class Headset {
   locked = $state<Record<string, boolean>>({});
   resetting = $state<Record<string, boolean>>({});
   reading = $state(false);
+  /** False once Canal itself has stopped answering. */
+  reachable = $state(true);
+  /** How many checks in a row got nothing from the headset, and from Canal. */
+  #unheard = 0;
+  #unanswered = 0;
 
   readonly #bridge: Bridge;
   readonly #lost: (error: NotPaired) => void;
@@ -38,6 +43,38 @@ export class Headset {
     this.#lost = lost;
   }
 
+  /** Whether the headset is switched on and in range; `null` until it has been read. */
+  get present(): boolean | null {
+    return this.battery === null ? null : "connected" in this.battery && this.battery.connected;
+  }
+
+  /**
+   * A light look at whether the headset is still there, for calling every few seconds. It takes
+   * two misses in a row to say otherwise, so one bad reading does not blank the screen.
+   */
+  async check(): Promise<void> {
+    if (this.reading || this.#closed) return;
+    let battery: Battery;
+    try {
+      battery = await this.#bridge.battery();
+    } catch (error) {
+      if (error instanceof NotPaired) this.#lost(error);
+      else if (++this.#unanswered >= 2) this.reachable = false;
+      return;
+    }
+    if (this.#closed) return;
+    this.#unanswered = 0;
+    this.reachable = true;
+
+    const heard = "connected" in battery && battery.connected;
+    if (!heard && this.present && ++this.#unheard < 2) return;
+    const back = heard && this.present === false;
+    if (heard) this.#unheard = 0;
+    this.battery = battery;
+    // It may have been switched off for a while: what was read before may no longer hold.
+    if (back) await this.refresh().catch(() => {});
+  }
+
   /** Reads everything. Also fetches the control list, if that has not worked yet. */
   async refresh(): Promise<void> {
     if (this.reading) {
@@ -53,6 +90,7 @@ export class Headset {
         const state = await this.#bridge.state();
         if (this.#closed) return;
         this.battery = state.battery;
+        this.reachable = true;
         for (const { id } of this.controls) {
           if (this.#edits.get(id) !== before.get(id) || this.locked[id]) continue;
           const value = state.values[id];
