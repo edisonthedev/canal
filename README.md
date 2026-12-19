@@ -71,6 +71,10 @@ No Razer files are part of Canal. Without them only battery, sidetone and auto p
 Canal starts when you sign in, unless you clear that box during setup. To remove it, use
 Settings, Apps, Installed apps.
 
+**Stopping and starting.** In the web app, the button at the top right offers **Stop Canal**. To
+start it again, press **Start Canal** in the app (your browser asks first), or open **Canal
+Headset Bridge** from the Start menu.
+
 The installer is not code signed yet, so Windows may say it protected your PC. Each release lists
 checksums, and `gh attestation verify <file> --repo edisonthedev/canal` shows that a file was
 built by this repository's workflow.
