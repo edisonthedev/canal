@@ -35,8 +35,13 @@ function Invoke-Quietly([string]$file, [string[]]$more = @()) {
 
 function Get-Canal { @(Get-Process canal -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) }
 
-function Get-Status([string]$path) {
-    (Invoke-WebRequest "$api$path" -SkipHttpErrorCheck -TimeoutSec 5).StatusCode
+function Get-Status([string]$path, [hashtable]$headers = @{}) {
+    (Invoke-WebRequest "$api$path" -Headers $headers -SkipHttpErrorCheck -TimeoutSec 5).StatusCode
+}
+
+# Canal gives the pairing window to a browser navigation only, so ask the way one does.
+function Get-PairStatus([string]$for) {
+    Get-Status "/pair?origin=$([uri]::EscapeDataString($for))" @{ 'Sec-Fetch-Mode' = 'navigate'; 'Sec-Fetch-Dest' = 'document' }
 }
 
 function Get-RunValue { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Canal }
@@ -52,8 +57,8 @@ Assert (Test-Path "${programs}Start Canal.lnk") 'it has a Start menu entry'
 
 Assert (Wait-Until { (Get-Canal).Count -eq 1 }) 'Canal is running after setup'
 Assert ((Get-Status '/api/battery') -eq 401) 'it answers, and wants a token'
-Assert ((Get-Status "/pair?origin=$([uri]::EscapeDataString($origin))") -eq 200) 'it offers pairing to the hosted app'
-Assert ((Get-Status "/pair?origin=$([uri]::EscapeDataString('https://example.com'))") -ne 200) 'and to nobody else'
+Assert ((Get-PairStatus $origin) -eq 200) 'it offers pairing to the hosted app'
+Assert ((Get-PairStatus 'https://example.com') -eq 403) 'and to nobody else'
 
 $first = (Get-Canal).Id
 Invoke-Quietly $Setup
