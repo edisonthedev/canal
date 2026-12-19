@@ -5,13 +5,19 @@
  * being refused: switches and presets are locked meanwhile, while sliders stay draggable and only
  * the newest position is sent once the control has settled. What is shown after a change is what
  * the device reports back, not what was asked for.
+ *
+ * Someone who keeps on changing things is slowed down by Canal, which says so in its answers. The
+ * app then locks what Canal would refuse, and a change it did refuse stays where it was put and
+ * is sent when its time comes.
  */
 
-import { NotPaired, type Battery, type CanalClient, type Control, type Value } from "./canal";
+import { NotPaired, type Battery, type CanalClient, type Control, type Pace, type Value } from "./canal";
 
 export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq" | "battery">;
 
 const UNREACHABLE = "Could not reach Canal.";
+/** How often a switch or preset is offered again before giving up on it. */
+const TRIES = 5;
 
 export class Headset {
   controls = $state.raw<Control[]>([]);
@@ -21,6 +27,10 @@ export class Headset {
   locked = $state<Record<string, boolean>>({});
   resetting = $state<Record<string, boolean>>({});
   reading = $state(false);
+  /** While Canal spaces out the heavy controls: how long they are waiting, in ms. Else 0. */
+  slowed = $state(0);
+  /** While Canal accepts nothing at all: for how long, in ms. Else 0. */
+  held = $state(0);
   /** False once Canal itself has stopped answering. */
   reachable = $state(true);
   /** How many checks in a row got nothing from the headset, and from Canal. */
@@ -106,6 +116,11 @@ export class Headset {
     }
   }
 
+  /** Whether the ladder is keeping this control waiting. */
+  waiting(control: Control): boolean {
+    return this.held > 0 || (control.heavy === true && this.slowed > 0);
+  }
+
   /** Shows a value while it is being dragged, without sending it. */
   preview(id: string, value: Value): void {
     this.values[id] = value;
@@ -114,7 +129,8 @@ export class Headset {
 
   change(control: Control, value: Value): void {
     const { id } = control;
-    if (this.#closed || this.resetting[id] || (this.locked[id] && !isContinuous(control))) return;
+    if (this.#closed || this.resetting[id]) return;
+    if (!isContinuous(control) && (this.locked[id] || this.waiting(control))) return;
     this.preview(id, value);
     if (this.locked[id]) this.#pending.set(id, value);
     else void this.#send(control, value);
@@ -122,19 +138,27 @@ export class Headset {
 
   async resetEq(control: Control): Promise<void> {
     const { id } = control;
-    if (this.#closed || this.locked[id]) return;
+    if (this.#closed || this.locked[id] || this.waiting(control)) return;
     this.locked[id] = this.resetting[id] = true;
     this.errors[id] = "";
     let wait = control.settle_ms;
     try {
-      const outcome = await this.#bridge.resetEq(id);
-      if (this.#closed) return;
-      if (outcome.ok) {
-        this.preview(id, outcome.value);
-        this.#confirmed.set(id, outcome.value);
-      } else {
-        this.errors[id] = outcome.error;
-        wait = outcome.retry_after_ms ?? wait;
+      for (let tries = 1; ; tries++) {
+        const outcome = await this.#bridge.resetEq(id);
+        if (this.#closed) return;
+        this.#paced(outcome.pace);
+        if (outcome.ok) {
+          this.preview(id, outcome.value);
+          this.#confirmed.set(id, outcome.value);
+          break;
+        }
+        const { retry_after_ms: retry } = outcome;
+        if (retry === undefined || tries >= TRIES) {
+          this.errors[id] = outcome.error;
+          wait = retry ?? wait;
+          break;
+        }
+        await new Promise<void>((resolve) => this.#later(retry, resolve));
       }
     } catch (error) {
       this.resetting[id] = false;
@@ -154,31 +178,34 @@ export class Headset {
     this.#pending.clear();
   }
 
-  async #send(control: Control, value: Value): Promise<void> {
+  async #send(control: Control, value: Value, tries = 1): Promise<void> {
     const { id } = control;
     this.locked[id] = true;
     this.errors[id] = "";
     const edit = this.#edits.get(id);
     let wait = control.settle_ms;
+    let again = 0;
     try {
       const outcome = await this.#bridge.set(id, value);
       if (this.#closed) return;
+      this.#paced(outcome.pace);
       if (outcome.ok) {
         this.#confirmed.set(id, outcome.value);
         if (this.#edits.get(id) === edit) this.values[id] = outcome.value;
         // A preset moves other settings with it, so read them all again.
         if (control.kind === "choice") this.refresh().catch((error: unknown) => this.#report(id, error));
+      } else if (outcome.retry_after_ms !== undefined && (isContinuous(control) || tries < TRIES)) {
+        // Not yet. The control stays where the user put it and is sent when Canal will take it.
+        wait = outcome.retry_after_ms;
+        if (!this.#pending.has(id)) {
+          this.#pending.set(id, value);
+          again = tries;
+        }
       } else {
         this.errors[id] = outcome.error;
         wait = outcome.retry_after_ms ?? wait;
-        // A paced slider tries again with its newest position. A switch is not repeated behind
-        // the user's back: it goes back and they can press it again.
-        if (outcome.retry_after_ms !== undefined && isContinuous(control)) {
-          if (!this.#pending.has(id)) this.#pending.set(id, value);
-        } else {
-          this.#pending.delete(id);
-          this.#revert(id);
-        }
+        this.#pending.delete(id);
+        this.#revert(id);
       }
     } catch (error) {
       this.#failed(id, error);
@@ -190,9 +217,21 @@ export class Headset {
         this.locked[id] = false;
       } else {
         this.#pending.delete(id);
-        void this.#send(control, next);
+        void this.#send(control, next, again + 1);
       }
     });
+  }
+
+  /**
+   * Takes note of the ladder. A wait already being shown is left to run out: Canal does not let
+   * hammering stretch one, so later answers only ever report what is left of it.
+   */
+  #paced(pace: Pace | undefined): void {
+    if (!pace || pace.hold_ms <= 0) return;
+    const which = pace.level >= 3 ? "held" : "slowed";
+    if (this[which] > 0) return;
+    this[which] = pace.hold_ms;
+    this.#later(pace.hold_ms, () => (this[which] = 0));
   }
 
   #failed(id: string, error: unknown): void {
@@ -212,7 +251,7 @@ export class Headset {
     if (value !== undefined) this.values[id] = value;
   }
 
-  #later(ms: number, action: () => void): void {
+  #later(ms: number, action: () => unknown): void {
     const timer = setTimeout(() => {
       this.#timers.delete(timer);
       action();

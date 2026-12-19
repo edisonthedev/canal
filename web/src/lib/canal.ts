@@ -120,6 +120,8 @@ export interface Control {
   kind: "toggle" | "slider" | "eq" | "choice";
   /** How long Canal leaves this control alone after a change. */
   settle_ms: number;
+  /** Set on the controls Canal spaces out when someone keeps on changing things. */
+  heavy?: boolean;
   min?: number;
   max?: number;
   step?: number;
@@ -133,8 +135,17 @@ export interface State {
   errors: Record<string, string>;
 }
 
+/**
+ * Sent only while Canal is slowing us down. At level 1 or 2 heavy controls wait `hold_ms` before
+ * the next change; at 3 nothing at all is accepted for that long.
+ */
+export interface Pace {
+  level: number;
+  hold_ms: number;
+}
+
 /** `retry_after_ms` is only present when Canal is pacing us: the same change will work then. */
-export type Outcome = { ok: true; value: Value } | { ok: false; error: string; retry_after_ms?: number };
+export type Outcome = ({ ok: true; value: Value } | { ok: false; error: string; retry_after_ms?: number }) & { pace?: Pace };
 
 export class CanalClient {
   readonly #token: string;

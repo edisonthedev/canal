@@ -15,7 +15,11 @@
   const id = $derived(`control-${control.id}`);
   const value = $derived(headset.values[control.id]);
   const error = $derived(headset.errors[control.id]);
-  const locked = $derived(headset.locked[control.id] ?? false);
+  // Locked while its own change settles, or while Canal is slowing everything down.
+  const waiting = $derived(headset.waiting(control));
+  const locked = $derived((headset.locked[control.id] ?? false) || waiting);
+  // The ring breathes once per wait, so it slows down as the waits get longer.
+  const ring = $derived(waiting ? headset.held || headset.slowed : control.settle_ms);
   const unread = $derived(value === undefined);
   const bands = $derived(Array.isArray(value) ? value : []);
   const choices = $derived.by(() => {
@@ -38,7 +42,7 @@
   const signed = (gain: number) => (gain > 0 ? `+${gain}` : `${gain}`);
 </script>
 
-<div class="control {variant}" class:unread aria-busy={locked} style:--settle="{control.settle_ms}ms">
+<div class="control {variant}" class:unread aria-busy={locked} style:--settle="{ring}ms">
   {#if control.kind === "toggle" && variant === "mute"}
     <button
       type="button"
@@ -78,7 +82,7 @@
         step={control.step}
         value={typeof value === "number" ? value : min}
         style:--fill="{filled}%"
-        disabled={unread}
+        disabled={unread || headset.held > 0}
         oninput={(event) => headset.preview(control.id, Number(event.currentTarget.value))}
         onchange={(event) => headset.change(control, Number(event.currentTarget.value))}
       />
@@ -109,7 +113,7 @@
             step="0.5"
             value={gain}
             aria-label="{BANDS[index]} hertz"
-            disabled={headset.resetting[control.id] ?? false}
+            disabled={(headset.resetting[control.id] ?? false) || headset.held > 0}
             oninput={(event) => headset.preview(control.id, withBand(index, event.currentTarget.value))}
             onchange={(event) => headset.change(control, withBand(index, event.currentTarget.value))}
           />
@@ -238,6 +242,14 @@
 
   /* While a change settles, a ring breathes out from the thumb instead of the control greying. */
   [aria-busy="true"] input[role="switch"]::after {
+    animation: settling var(--settle) ease-out;
+  }
+
+  /* The same ring for what has no thumb: the mute button, the chosen chip, the preset list, Reset. */
+  [aria-busy="true"] .mute,
+  [aria-busy="true"] .chips button[aria-checked="true"],
+  [aria-busy="true"] .quiet,
+  [aria-busy="true"] :global(.picker .current) {
     animation: settling var(--settle) ease-out;
   }
 
