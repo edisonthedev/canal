@@ -64,6 +64,9 @@ cargo build --release
 Open <http://127.0.0.1:47821/> for the built-in test page, which has a control for everything
 above. `canalctl.exe` is a small command-line tool for scripting and debugging.
 
+To let a hosted web page use it, start Canal with `--allow-origin https://<your site>`. The page
+then asks to connect in a small window where you click Allow (see [security](docs/security.md)).
+
 The THX controls rely on the THX audio components that Synapse installed. Synapse itself does
 not need to be running.
 
@@ -71,8 +74,9 @@ not need to be running.
 
 Canal can only change the settings in the table above. It has no code to read microphone
 audio, open files or reach the internet, Windows is told not to let it start programs, and it
-only answers requests that come from the page it serves itself. The headset gets a short allowlist of commands and nothing else. The
-details, including what Canal cannot protect against, are in [security](docs/security.md).
+only answers the page it serves itself, plus one site you name and approve. The headset gets a
+short allowlist of commands and nothing else. The details, including what Canal cannot protect
+against, are in [security](docs/security.md).
 
 ## Repository
 

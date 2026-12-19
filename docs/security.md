@@ -13,14 +13,14 @@ network requests or run commands, and Windows is told not to let the process sta
 
 | Threat | What stops it |
 | --- | --- |
-| A website you visit tries to call the bridge | Only `127.0.0.1` is listened on. Every request must carry the right `Host`, any `Origin` must be Canal's own, cross-site fetches are refused, and POSTs must be JSON, which makes a browser ask permission first. Canal never grants that permission. |
+| A website you visit tries to call the bridge | Only `127.0.0.1` is listened on. Every request must carry the right `Host`, any `Origin` must be Canal's own (or the one site you named with `--allow-origin`), other cross-site fetches are refused, and POSTs must be JSON, which makes a browser ask permission first. Canal grants that permission to nobody else. |
 | DNS rebinding (a site points its name at 127.0.0.1) | The `Host` header must be exactly `127.0.0.1:port` or `localhost:port`. |
 | Another program poses as the bridge on the same port | The port is bound exclusively, so a second listener is refused. |
 | A tool on your network reaches it | It listens on loopback only, and connections from other addresses are dropped. |
 | A malformed or oversized request | Headers are capped at 8 KB and bodies at 4 KB, sockets time out after 3 seconds, and at most 8 connections are handled at once. |
 | A bad value reaches the hardware | Every value is range-checked, names must come from the engine's own list, and EQ values are limited to plus or minus 12 dB. |
 | A client hammers the headset or audio stack | Every control has a grace time after each change, during which it is not touched again: 80 ms for audio sliders, 150 ms for the equalizer, 500 ms for switches, 800 ms for THX Spatial Audio, 1 s for presets, headset-stored settings and the equalizer reset. Switches and presets share a budget of 8 per 5 seconds, and all changes together are capped at 12 per second. After three engine failures in a row the engine is left alone for 10 seconds. A throttled request gets HTTP 429 with `retry_after_ms`. Refused and invalid requests cost nothing, so hammering a control cannot keep it locked. These numbers can be tuned only by whoever starts Canal (`--tune`), only within hard safe ranges, and never while it runs. |
-| A bug or hostile request writes something dangerous to the headset | Only three commands can ever be sent (battery read, auto power-off, sidetone), each with limits, enforced in one place. There is no firmware, pairing, reset or generic write. |
+| A bug or hostile request writes something dangerous to the headset | Only three commands can ever be sent (battery read, auto power-off, sidetone), each with limits, enforced in one place. There is no firmware, wireless pairing, reset or generic write. |
 | A tampered or swapped Razer library is loaded | The library's signature is verified before loading, and it is loaded from its own folder and System32 only. |
 | The bridge is exploited and used to run something | Child-process creation is disabled, remote and low-integrity images are blocked, and legacy extension points are off. |
 
@@ -47,9 +47,50 @@ headset settings, which is annoying and reversible, and it cannot use Canal to l
 microphone, read files or run commands. It could do none of that worse than it already can on
 its own.
 
-The web app planned for GitHub Pages needs a way to be allowed in from another origin. That
-will be an explicit pairing step that you approve, with no change to the defaults above.
-Until then Canal refuses every cross-origin request.
+## Pairing a hosted web page
+
+A page served from somewhere else (GitHub Pages) can be allowed in, but only if Canal is started
+naming it:
+
+```powershell
+canal.exe --allow-origin https://example.github.io
+```
+
+Without that option there is no pairing and no cross-origin access of any kind. With it:
+
+```mermaid
+sequenceDiagram
+    participant A as Web app (allowed origin)
+    participant W as Pairing window (served by Canal)
+    participant C as Canal
+
+    A->>W: opens /pair in a small window
+    C-->>W: page with a single-use ticket (60 s)
+    W->>A: hello, delivered only to the allowed origin
+    A->>W: ready
+    Note over W: Allow becomes clickable
+    W->>C: you click Allow: ticket
+    C-->>W: app token
+    W->>A: token, delivered only to the allowed origin
+    A->>C: control requests with the token
+```
+
+- A different site can open the window, but it never receives the hello, so it cannot enable
+  Allow, and the token is never addressed to it. The window cannot be framed, so nothing can be
+  laid over the button.
+- The app token is separate from the built-in page's token. It works only with the allowed
+  `Origin`, only on the control routes, and not for quitting Canal or reading its own page.
+- Pairing again replaces the token. The app can also end it (`POST /api/unpair`), and it is gone
+  when Canal exits. Nothing is written to disk.
+
+Know what you are trusting:
+
+- **An origin is a whole host, not a path.** Every GitHub Pages project under one account shares
+  `https://<account>.github.io`, so any of them could ask to pair. Only publish pages there that
+  you trust, or give the app its own domain.
+- **The page you allow is trusted with these settings.** If it is compromised (a bad dependency,
+  a stolen account), it can change them for as long as it stays paired. It can do nothing beyond
+  the control table.
 
 ## What was checked
 
@@ -58,6 +99,10 @@ Until then Canal refuses every cross-origin request.
 - On the running service: missing or wrong token, foreign Origin, cross-site fetch, wrong
   `Host` and wrong method are each rejected; a port squatter is refused; the 13th request in a
   second is refused; bad requests are answered without touching the device.
+- Pairing, against the real program: it does not exist without the option; the window opens only
+  by navigation and only for the named site; a ticket works once and only from the window;
+  look-alike origins, swapped tokens and unlisted routes are refused; a new pairing or an unpair
+  ends the old token.
 - Process mitigations were read back from Windows for the running process.
 - All 27 controls were changed and restored on hardware and compared with a snapshot. This
   shows the settings round-trip, not that every effect is audible; see the protocol notes.

@@ -53,6 +53,8 @@ sequenceDiagram
 | --- | --- | --- |
 | `server.rs` | HTTP parsing, request checks, routing, exclusive socket | partly (socket flags) |
 | `controls.rs` | the control table, validation, read-back, governor | no |
+| `tuning.rs` | every pacing limit and its safe range | no |
+| `pairing.rs`, `pair.html` | letting one hosted web page in, and the window that asks you | no |
 | `headset.rs` | HID frames, register map, command allowlist | no |
 | `thx.rs` | loads and calls Razer's THX library, signature check | yes |
 | `json.rs` | the small JSON reader and writer the API needs | no |
