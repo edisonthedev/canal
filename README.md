@@ -51,7 +51,7 @@ xychart-beta
 ```
 
 The Synapse figure is the rough total of its processes while it is running. The executable is
-about 500 KB. It uses no CPU while idle, runs at below-normal priority with
+under 600 KB. It uses no CPU while idle, runs at below-normal priority with
 Windows' efficiency hint, and has no window, tray icon, service or telemetry. The THX library is
 only loaded the first time an effect is requested.
 

@@ -1,6 +1,7 @@
-//! Gives canal.exe its name and version, which Windows shows in Task Manager and in the list of
-//! startup apps. The resource is small and fixed, so it is written by hand here instead of pulling
-//! in a build dependency and a resource compiler. Both linkers take a `.res` file as it is.
+//! Gives canal.exe its icon, name and version, which Windows shows in Task Manager, in the list of
+//! installed apps and among the startup apps. The resources are small and fixed, so they are
+//! written by hand here instead of pulling in a build dependency and a resource compiler. Both
+//! linkers take a `.res` file as it is.
 
 use std::{env, fs, path::PathBuf};
 
@@ -53,8 +54,26 @@ fn entry(kind: u16, name: u16, flags: u16, language: u16, data: &[u8]) -> Vec<u8
     out
 }
 
+/// An `.ico` file becomes one resource per image, plus a group that lists them by number.
+fn icon(ico: &[u8]) -> Vec<u8> {
+    let count = u16::from_le_bytes([ico[4], ico[5]]);
+    let mut out = Vec::new();
+    let mut group = ico[..6].to_vec();
+    for (id, record) in (1..=count).zip(ico[6..].chunks_exact(16)) {
+        let length = u32::from_le_bytes(record[8..12].try_into().unwrap()) as usize;
+        let offset = u32::from_le_bytes(record[12..16].try_into().unwrap()) as usize;
+        out.extend(entry(3, id, 0x1010, 0x0409, &ico[offset..offset + length]));
+        // The same record as in the file, with the image's number where its position was.
+        group.extend(&record[..12]);
+        group.extend(id.to_le_bytes());
+    }
+    out.extend(entry(14, 1, 0x1030, 0x0409, &group));
+    out
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/canal.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -91,6 +110,7 @@ fn main() {
 
     // A .res file opens with an empty entry that marks it as 32-bit.
     let mut res = entry(0, 0, 0, 0, &[]);
+    res.extend(icon(&fs::read("assets/canal.ico").unwrap()));
     res.extend(entry(16, 1, 0x0030, 0x0409, &info));
 
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("version.res");

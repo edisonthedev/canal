@@ -1,5 +1,5 @@
 ; Canal's installer: for one user, no administrator rights, nothing outside their profile.
-; Build: ISCC /DVersion=1.0.0 installer\canal.iss  (after cargo build --release in bridge\)
+; Build: ISCC /DVersion=0.9.0 installer\canal.iss  (after cargo build --release in bridge\)
 
 #ifndef Version
   #error Pass the version: /DVersion=x.y.z
@@ -39,6 +39,7 @@ OutputBaseFilename=canal-setup-{#Version}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\bridge\assets\canal.ico
 UninstallDisplayName=Canal
 UninstallDisplayIcon={app}\canal.exe
 ; Canal has no window to ask politely, so the code below stops it instead.
@@ -54,7 +55,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 
 [Icons]
-Name: "{autoprograms}\Canal"; Filename: "{#WebApp}"
+Name: "{autoprograms}\Canal"; Filename: "{#WebApp}"; IconFilename: "{app}\canal.exe"
 Name: "{autoprograms}\Start Canal"; Filename: "{app}\canal.exe"; Parameters: "--allow-origin {#Origin}"
 
 [Registry]
