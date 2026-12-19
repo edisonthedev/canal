@@ -1,0 +1,50 @@
+name: Checks
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "ci/**"]
+  pull_request:
+    branches: [main]
+
+# The jobs only read the code. Actions are pinned to exact commits.
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: Bridge (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: bridge
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      # The tests start canal with --no-device, so no headset or vendor files are needed.
+      - run: cargo +1.100.1 test --release --locked
+
+  web:
+    name: Web app
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: pnpm run test
+      - run: pnpm run build
+      - run: pnpm run size

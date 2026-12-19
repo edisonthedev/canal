@@ -2,7 +2,9 @@
   "name": "canal-web",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.21.0",
   "scripts": {
+    "size": "node scripts/check-size.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
