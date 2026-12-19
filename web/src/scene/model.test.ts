@@ -12,7 +12,7 @@ async function load() {
 
 describe("the headset model", () => {
   it("has every part the app places things on, where the app expects it", async () => {
-    const { anchors, cupLight, micLight } = await load();
+    const { anchors, cupLights, micLights } = await load();
     // The wearer's right is -x and their left, with the mic, is +x.
     expect(anchors.sound.x).toBeLessThan(anchors.cupNear.x);
     expect(anchors.cupNear.x).toBeLessThan(0);
@@ -21,7 +21,8 @@ describe("the headset model", () => {
     // The mic reaches forward from the left cup.
     expect(anchors.micCentre.x).toBeGreaterThan(0);
     expect(anchors.mic.z).toBeGreaterThan(anchors.micCentre.z);
-    expect(cupLight).not.toBe(micLight);
+    // Muting one must not colour the other.
+    expect(cupLights.filter((light) => micLights.includes(light))).toEqual([]);
   });
 
   it("refuses a model with a part missing", async () => {

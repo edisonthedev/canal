@@ -142,7 +142,9 @@ To work on the look without Canal or a headset, run `pnpm run dev` and open
 <http://localhost:5173/?demo>. It shows a pretend headset, and is left out of the built site.
 
 The headset in the picture is `src/assets/headset.glb`, an original model with no logos or
-textures. Each feature has an effect that shows only while its menu is open. The picture is
+textures. The Sound menu keeps the right ear cup solid and the Microphone menu keeps the mic; the rest
+of the headset turns to outlines. Each feature has an effect that shows only while its menu is
+open. The picture is
 drawn only while something is moving, and the effects come to rest a few seconds after the page
 was last touched.
 

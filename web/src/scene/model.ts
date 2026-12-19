@@ -8,6 +8,7 @@
 
 import { DoubleSide, FrontSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, TorusGeometry, Vector3, type BufferGeometry, type Material } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { buildFocus, type Focus } from "./focus";
 import url from "../assets/headset.glb?url";
 
 export const ACCENT = 0x5fd08a;
@@ -32,9 +33,11 @@ export interface HeadsetModel {
   root: Group;
   anchors: Anchors;
   /** The thin rings on the ear cups. */
-  cupLight: MeshStandardMaterial;
+  cupLights: MeshStandardMaterial[];
   /** The collar behind the mic foam. */
-  micLight: MeshStandardMaterial;
+  micLights: MeshStandardMaterial[];
+  /** Turns the parts the open menu is not about into lines. */
+  focus: Focus;
   /** Sound rings that leave the cups, one material shared. */
   pulses: Mesh[];
   pulseMaterial: MeshBasicMaterial;
@@ -76,13 +79,14 @@ export function dress(model: Group): HeadsetModel {
     material.side = FrontSide;
     materials.set(material.name, material);
   });
-  const light = (name: string): MeshStandardMaterial => {
-    const material = materials.get(name);
-    if (!(material instanceof MeshStandardMaterial)) throw new Error(`the headset model has no ${name} material`);
-    return material;
+  const focus = buildFocus(model);
+  const lights = (name: string): MeshStandardMaterial[] => {
+    const found = focus.materials(name).filter((material) => material instanceof MeshStandardMaterial);
+    if (!found.length) throw new Error(`the headset model has no ${name} material`);
+    return found;
   };
-  const cupLight = light("light_cup");
-  const micLight = light("light_mic");
+  const cupLights = lights("light_cup");
+  const micLights = lights("light_mic");
 
   // A ring at each cup, in a group mirrored so that +x leads away from the head on both sides.
   const pulseMaterial = new MeshBasicMaterial({ color: ACCENT, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide });
@@ -103,11 +107,13 @@ export function dress(model: Group): HeadsetModel {
   return {
     root,
     anchors,
-    cupLight,
-    micLight,
+    cupLights,
+    micLights,
+    focus,
     pulses,
     pulseMaterial,
     dispose() {
+      focus.dispose();
       for (const geometry of geometries) geometry.dispose();
       for (const material of [...materials.values(), pulseMaterial]) material.dispose();
     },

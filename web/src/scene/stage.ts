@@ -129,10 +129,14 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
 
     cupGlow = step(cupGlow, soundMuted ? 1.6 : view === "sound" ? 0.9 : 0.25);
     micGlow = step(micGlow, micMuted ? 2.2 : view === "mic" ? 1.2 : 0.25);
-    model.cupLight.emissiveIntensity = cupGlow;
-    model.cupLight.emissive.setHex(soundMuted ? DANGER : ACCENT);
-    model.micLight.emissiveIntensity = micGlow;
-    model.micLight.emissive.setHex(micMuted ? DANGER : ACCENT);
+    for (const light of model.cupLights) {
+      light.emissiveIntensity = cupGlow;
+      light.emissive.setHex(soundMuted ? DANGER : ACCENT);
+    }
+    for (const light of model.micLights) {
+      light.emissiveIntensity = micGlow;
+      light.emissive.setHex(micMuted ? DANGER : ACCENT);
+    }
 
     const pulsing = pulseAge < PULSE_SECONDS;
     if (pulsing) {
@@ -141,6 +145,7 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
     }
     const progress = Math.min(pulseAge / PULSE_SECONDS, 1);
     for (const ring of model.pulses) {
+    if (model.focus.update(seconds, view, still)) moving = true;
       ring.visible = pulsing;
       ring.scale.setScalar(1 + progress * 0.75);
       ring.position.x = 0.27 + progress * 0.3;
