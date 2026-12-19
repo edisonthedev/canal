@@ -17,22 +17,35 @@ function setup() {
 }
 
 describe("effects around the model", () => {
-  it("draw in when the camera goes elsewhere, and come back whole", () => {
+  it("show only in the menu they belong to", () => {
     const { settle, widths } = setup();
-    settle("home");
-    // A ring at each cup, one mirrored, and the voice arcs at the mic.
-    expect(widths().sort()).toEqual([-1, 1, 1]);
     settle("sound");
+    // The ring at the cup the camera is on.
     expect(widths()).toEqual([-1]);
     settle("mic");
+    // The voice arcs.
     expect(widths()).toEqual([1]);
-    settle("home");
-    expect(widths().sort()).toEqual([-1, 1, 1]);
+    settle("sound");
+    expect(widths()).toEqual([-1]);
+  });
+
+  it.each(["home", "headset"] as const)("stay away in the %s view", (view) => {
+    const { effects, settle, widths } = setup();
+    // Not even for a frame before the first menu is opened.
+    effects.update(1 / 60, 0, view, false);
+    expect(widths()).toEqual([]);
+    expect(effects.showing()).toBe(false);
+    settle("sound");
+    settle(view);
+    expect(widths()).toEqual([]);
+    // Nothing to animate, so no frames are drawn for them.
+    expect(effects.showing()).toBe(false);
   });
 
   it("come to rest once faded in", () => {
     const { effects, settle } = setup();
-    settle("home");
-    expect(effects.update(1 / 60, 9, "home", false)).toBe(false);
+    settle("sound");
+    expect(effects.showing()).toBe(true);
+    expect(effects.update(1 / 60, 9, "sound", false)).toBe(false);
   });
 });

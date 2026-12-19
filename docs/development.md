@@ -142,8 +142,9 @@ To work on the look without Canal or a headset, run `pnpm run dev` and open
 <http://localhost:5173/?demo>. It shows a pretend headset, and is left out of the built site.
 
 The headset in the picture is `src/assets/headset.glb`, an original model with no logos or
-textures. It draws only while something is moving: the effects around it come to rest a few
-seconds after the page was last touched.
+textures. Each feature has an effect that shows only while its menu is open. The picture is
+drawn only while something is moving, and the effects come to rest a few seconds after the page
+was last touched.
 
 A replacement model has to be a plain glTF binary (the content security policy rules out the
 Draco, meshopt and KTX2 decoders), stay under the size budget that `pnpm run size` checks, and

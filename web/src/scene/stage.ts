@@ -1,6 +1,6 @@
 /**
- * Draws the headset. A frame is requested only while something is changing. The effects around
- * the model move for a few seconds after the page was last touched, then hold still, so a page
+ * Draws the headset. A frame is requested only while something is changing. The effects of an
+ * open menu move for a few seconds after the page was last touched, then hold still, so a page
  * left alone costs no CPU or GPU.
  */
 
@@ -23,7 +23,7 @@ export interface Scene3D {
   show(view: View, shiftX: number, shiftY: number): void;
   setEffects(effects: readonly Effect[]): void;
   setMuted(sound: boolean, mic: boolean): void;
-  /** Sends a ring of sound out of each cup. */
+  /** Sends a ring of sound out of each cup, if the sound menu is open. */
   pulse(): void;
   /** The page was used: let the effects move for a while. */
   touch(): void;
@@ -259,7 +259,7 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
       changed();
     },
     pulse() {
-      if (still) return;
+      if (still || view !== "sound") return;
       pulseAge = 0;
       changed();
     },

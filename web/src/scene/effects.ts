@@ -1,7 +1,7 @@
 /**
- * One subtle shape of light per feature, around the ear cups or the mic. Each fades in with a
- * small burst when its switch goes on and fades out when it goes off. When the camera goes to one
- * part, the effects elsewhere draw in out of the way.
+ * One subtle shape of light per feature, around the ear cups or the mic. They show only in the
+ * menu they belong to: opening it draws them out, leaving it draws them in. A switch turned on
+ * there arrives with a small burst, and one turned off fades away.
  */
 
 import { BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, Points, PointsMaterial, TorusGeometry, type Material, type Object3D, type Vector3 } from "three";
@@ -12,7 +12,7 @@ export interface Effects {
   set(active: readonly Effect[]): void;
   /** Advances fades by `seconds` and motion to `time`. True while something is still fading. */
   update(seconds: number, time: number, view: View, instant: boolean): boolean;
-  /** True if anything is showing that could move. */
+  /** True if anything is on screen that could move. */
   showing(): boolean;
   dispose(): void;
 }
@@ -30,8 +30,8 @@ interface Rig {
 type Place = "near" | "far" | "mic";
 
 const SHOWN: Record<View, Record<Place, number>> = {
-  home: { near: 1, far: 1, mic: 1 },
-  headset: { near: 1, far: 1, mic: 1 },
+  home: { near: 0, far: 0, mic: 0 },
+  headset: { near: 0, far: 0, mic: 0 },
   sound: { near: 1, far: 0, mic: 0 },
   mic: { near: 0, far: 0, mic: 1 },
 };
@@ -213,7 +213,7 @@ export function buildEffects(root: Group, at: Places, accent: number): Effects {
   const list = Object.values(rigs);
   for (const r of list) for (const g of r.groups) g.visible = false;
 
-  const room: Record<Place, number> = { near: 1, far: 1, mic: 1 };
+  const room: Record<Place, number> = { ...SHOWN.home };
 
   return {
     set(active) {
@@ -246,7 +246,7 @@ export function buildEffects(root: Group, at: Places, accent: number): Effects {
       }
       return moving;
     },
-    showing: () => list.some((r) => r.on),
+    showing: () => list.some((r) => r.on && r.groups.some((group) => group.visible)),
     dispose() {
       for (const geometry of geometries) geometry.dispose();
       for (const material of all) material.dispose();
