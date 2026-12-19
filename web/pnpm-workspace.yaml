@@ -1,0 +1,5 @@
+# Keep everything pnpm downloads inside this folder, so deleting web/ removes all of it.
+storeDir: ./.pnpm-store
+cacheDir: ./.pnpm-cache
+# Exact versions only; upgrades are deliberate.
+saveExact: true

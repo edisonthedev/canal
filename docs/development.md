@@ -111,6 +111,33 @@ To tune by feel, restart Canal with different values and try the toggles from th
 a value settles, change its default in the table; the unit test that pins the defaults will tell
 you which other tests to update.
 
+## Web app
+
+The app in `web/` is Svelte 5, built with Vite and checked with TypeScript 7. It needs Node and
+pnpm. Packages, the pnpm store and the cache all stay inside `web/`, so deleting that folder's
+`node_modules`, `.pnpm-store` and `.pnpm-cache` removes them.
+
+```powershell
+cd web
+pnpm install
+pnpm run check   # types
+pnpm run test    # unit tests, no bridge or headset needed
+pnpm run build   # static site in dist/
+```
+
+To try it against a real bridge, start Canal naming the local origin, then serve the built site:
+
+```powershell
+canal.exe --allow-origin http://localhost:5173
+```
+
+```powershell
+pnpm run preview
+```
+
+`preview` serves the built site with its content security policy, which `pnpm run dev` leaves
+out. The port is fixed because Canal has to be told the exact origin.
+
 ## Branches and commits
 
 `main` always builds and passes its tests. Work happens on a topic branch and is merged with a

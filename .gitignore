@@ -3,6 +3,12 @@
 
 # Build output
 target/
+/web/dist/
+
+# Web packages, and pnpm's store and cache kept inside the project so it stays removable
+node_modules/
+/web/.pnpm-store/
+/web/.pnpm-cache/
 
 # Local reverse-engineering workspace: third-party clones and data derived from
 # vendor files. Never published; findings worth keeping live in docs/.

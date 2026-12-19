@@ -82,7 +82,7 @@ against, are in [security](docs/security.md).
 
 ```
 bridge/    the Rust service and its command-line tool
-web/       the web app (planned, will be hosted on GitHub Pages)
+web/       the web app (in progress, will be hosted on GitHub Pages)
 docs/      architecture, protocol, security and development notes
 env.ps1    activates the project-local toolchain for one shell session
 ```
