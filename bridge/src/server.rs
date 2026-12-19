@@ -190,7 +190,11 @@ pub fn serve(port: u16, allowed_origin: Option<String>) -> Result<(), String> {
     let ctx = Arc::new(Ctx { token, port, tx, pairing: Mutex::new(Pairing::new(allowed_origin)) });
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+        let Ok(stream) = stream else {
+            // Usually a shortage of sockets or memory, which trying again at once only worsens.
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
         if live.load(Ordering::SeqCst) >= MAX_CONNECTIONS || !stream.peer_addr().map_or(false, |a| a.ip().is_loopback()) {
             continue; // dropped
         }

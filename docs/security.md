@@ -81,7 +81,13 @@ sequenceDiagram
 - The app token is separate from the built-in page's token. It works only with the allowed
   `Origin`, only on the control routes, and not for quitting Canal or reading its own page.
 - Pairing again replaces the token. The app can also end it (`POST /api/unpair`), and it is gone
-  when Canal exits. Nothing is written to disk.
+  when Canal exits. Canal writes nothing to disk.
+- The web app keeps the token in the tab's session storage, so reloading the page stays
+  connected. Closing the tab or disconnecting discards it. A browser may save that storage with
+  the tab to restore it later; the token stops working when Canal exits.
+- The app refuses to start inside another site's frame, loads nothing from third parties, and
+  may talk only to its own host and `127.0.0.1:47821`. After the first visit it opens without a
+  connection, from files kept by its own service worker, which never touches requests to Canal.
 
 Know what you are trusting:
 
