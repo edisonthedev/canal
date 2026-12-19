@@ -19,6 +19,8 @@ export default defineConfig({
   // Relative paths, so the site works under any folder (GitHub Pages serves it from /canal/).
   base: "./",
   plugins: [svelte(), contentSecurityPolicy],
+  // The 3D library is one large chunk loaded after the page. `pnpm run size` holds the real budget.
+  build: { chunkSizeWarningLimit: 600 },
   // A fixed port: Canal is started naming this exact origin.
   server: { port: 5173, strictPort: true },
   preview: { port: 5173, strictPort: true },

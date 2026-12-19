@@ -1,7 +1,19 @@
 <script lang="ts">
+  import { onMount, untrack } from "svelte";
+  import { cubicOut } from "svelte/easing";
+  import { prefersReducedMotion } from "svelte/motion";
+  import { fade, fly } from "svelte/transition";
   import { CanalClient, NotPaired, PairingError, isReachable, pair, type Battery, type PairingFailure } from "./lib/canal";
   import Control from "./lib/Control.svelte";
-  import { Headset } from "./lib/headset.svelte.js";
+  import { Headset, type Bridge } from "./lib/headset.svelte.js";
+  import Icon from "./lib/Icon.svelte";
+  import { arrange, sectionKey } from "./lib/layout";
+  import { PARTS } from "./lib/parts";
+  import Stage from "./lib/Stage.svelte";
+  import { activeEffects } from "./scene/effects-map";
+  import type { Part } from "./scene/motion";
+
+  type Session = Bridge & { unpair(): Promise<void> };
 
   const WHY: Record<PairingFailure, string> = {
     blocked: "Your browser blocked the pairing window. Allow pop-ups for this site and try again.",
@@ -11,12 +23,41 @@
       "Canal did not answer. Check that it is running, that it was started with --allow-origin for this site, and that your browser may reach your local network.",
   };
 
-  let client: CanalClient | null = null;
+  let client: Session | null = null;
   let headset = $state.raw<Headset | null>(null);
   let message = $state("");
   let busy = $state(false);
+  let open = $state<Part | null>(null);
+  let pulses = $state(0);
+  let flat = $state(false);
+  let width = $state(1200);
+  let spatialBefore = false;
 
-  const groups = $derived(headset ? [...new Set(headset.controls.map((control) => control.group))] : []);
+  const current = $derived(PARTS.find((p) => p.part === open));
+  const sections = $derived(headset && current ? arrange(headset.controls.filter((control) => control.group === current.group)) : []);
+  const effects = $derived(headset ? activeEffects(headset.values) : []);
+  const soundMuted = $derived(headset?.values.mute === true);
+  const micMuted = $derived(headset?.values.mic_mute === true);
+  const move = $derived(prefersReducedMotion.current ? 0 : 1);
+  // Move the headset out from under the panel: left beside it, or up above it on a phone.
+  const narrow = $derived(width <= 820);
+  const shiftX = $derived(open && !narrow ? Math.min(432, width * 0.46) / width / 2 : 0);
+  const shiftY = $derived(open && narrow ? 0.23 : 0);
+
+  // A ring of sound leaves the cups when spatial audio comes on.
+  $effect(() => {
+    const spatial = headset?.values.spatial === true;
+    if (spatial && !spatialBefore) untrack(() => pulses++);
+    spatialBefore = spatial;
+  });
+
+  onMount(async () => {
+    // Design work without a bridge: only exists in the development server.
+    if (import.meta.env.DEV && new URLSearchParams(location.search).has("demo")) {
+      const { demoSession } = await import("./dev/demo");
+      await attach(demoSession());
+    }
+  });
 
   function explain(error: unknown): string {
     if (error instanceof PairingError) return WHY[error.reason];
@@ -24,22 +65,28 @@
     return "Could not reach Canal. Check that it is still running.";
   }
 
-  function describe(battery: Battery | null): string {
-    if (!battery) return "Battery: reading...";
-    if ("error" in battery) return `Battery unavailable: ${battery.error}`;
-    if (!battery.connected) return "The headset is off or asleep.";
-    return `Battery: ${battery.percent === null ? "unknown" : `${battery.percent}%`} (${battery.charge})`;
+  function describe(battery: Battery): { text: string; percent: number | null; charging: boolean } {
+    if ("error" in battery) return { text: "No battery reading", percent: null, charging: false };
+    if (!battery.connected) return { text: "Headset off", percent: null, charging: false };
+    return { text: battery.percent === null ? "?" : `${battery.percent}%`, percent: battery.percent, charging: battery.charge.startsWith("charg") };
   }
 
   function forget() {
     headset?.close();
     headset = null;
     client = null;
+    open = null;
   }
 
   function fail(error: unknown) {
     if (error instanceof NotPaired) forget();
     message = explain(error);
+  }
+
+  async function attach(session: Session) {
+    client = session;
+    headset = new Headset(session, fail);
+    await headset.refresh();
   }
 
   /** Runs one action at a time and turns a failure into a sentence. */
@@ -56,12 +103,7 @@
   }
 
   // `pair` opens its window before the first await, so it still counts as part of the click.
-  const connect = () =>
-    run(async () => {
-      client = new CanalClient(await pair(window, isReachable));
-      headset = new Headset(client, fail);
-      await headset.refresh();
-    });
+  const connect = () => run(async () => attach(new CanalClient(await pair(window, isReachable))));
 
   const refresh = () => run(async () => headset?.refresh());
 
@@ -71,52 +113,380 @@
       forget();
       await leaving?.unpair();
     });
+
+  const toggle = (part: Part) => (open = open === part ? null : part);
+
+  function keys(event: KeyboardEvent) {
+    if (event.key === "Escape" && !event.defaultPrevented) open = null;
+  }
 </script>
 
-<main>
-  <h1>Canal</h1>
+<svelte:window bind:innerWidth={width} onkeydown={keys} />
 
-  {#if headset}
-    <p>{describe(headset.battery)}</p>
-    <button type="button" onclick={refresh} disabled={busy || headset.reading}>{headset.reading ? "Reading..." : "Refresh"}</button>
-    <button type="button" onclick={disconnect}>Disconnect</button>
+<div class="app">
+  <Stage view={open ?? "home"} {shiftX} {shiftY} {effects} {soundMuted} {micMuted} {pulses} onpick={headset ? toggle : undefined} onfail={() => (flat = true)} />
 
-    {#each groups as group (group)}
-      <section>
-        <h2>{group}</h2>
-        {#each headset.controls.filter((control) => control.group === group) as control (control.id)}
-          <Control {control} {headset} />
-        {/each}
-      </section>
-    {/each}
-  {:else}
-    <p>Connect to the Canal bridge running on this computer.</p>
-    <button type="button" onclick={connect} disabled={busy}>{busy ? "Waiting for you to allow it..." : "Connect"}</button>
+  <header>
+    <span class="brand">canal</span>
+    {#if headset}
+      <div class="actions" in:fade={{ duration: 300 * move }}>
+        {#if headset.battery}
+          {@const battery = describe(headset.battery)}
+          <span class="battery" class:low={battery.percent !== null && battery.percent <= 15} title="Headset battery">
+            {#if battery.charging}<Icon name="bolt" />{/if}
+            {#if battery.percent !== null}
+              <span class="cell"><span style:width="{battery.percent}%"></span></span>
+            {/if}
+            {battery.text}
+          </span>
+        {/if}
+        <button type="button" class="icon" class:spinning={headset.reading} onclick={refresh} disabled={busy || headset.reading} aria-label="Read the headset again" title="Refresh">
+          <Icon name="refresh" />
+        </button>
+        <button type="button" class="icon" onclick={disconnect} aria-label="Disconnect" title="Disconnect">
+          <Icon name="exit" />
+        </button>
+      </div>
+    {/if}
+  </header>
+
+  {#if !headset}
+    <section class="welcome" in:fade={{ duration: 400 * move }}>
+      <button type="button" class="primary" onclick={connect} disabled={busy}>{busy ? "Allow it in the window…" : "Connect"}</button>
+      <p>Needs Canal running on this computer</p>
+    </section>
+  {:else if flat && !open}
+    <!-- Without 3D there is nothing to click on, so offer the three parts as buttons. -->
+    <nav class="flat" aria-label="Controls">
+      {#each PARTS as part (part.part)}
+        <button type="button" onclick={() => (open = part.part)}><Icon name={part.icon} size={26} />{part.label}</button>
+      {/each}
+    </nav>
   {/if}
 
-  <p role="status">{message}</p>
-</main>
+  {#if headset && current}
+    <aside class="panel" aria-label="{current.label} controls" transition:fly={{ x: narrow ? 0 : 40 * move, y: narrow ? 60 * move : 0, duration: 420 * move, easing: cubicOut }}>
+      <div class="switcher">
+        {#each PARTS as part (part.part)}
+          <button type="button" aria-pressed={part.part === open} aria-label={part.label} title={part.label} onclick={() => (open = part.part)}>
+            <Icon name={part.icon} />
+          </button>
+        {/each}
+        <button type="button" class="shut" aria-label="Close" title="Close (Esc)" onclick={() => (open = null)}><Icon name="close" /></button>
+      </div>
+
+      {#key open}
+        <div class="controls" in:fly={{ y: 12 * move, duration: 340 * move, easing: cubicOut }}>
+          {#each sections as section (sectionKey(section))}
+            <div class="card">
+              {#if headset.battery === null}
+                <div class="skeleton" aria-hidden="true"></div>
+              {:else if section.kind === "level"}
+                <div class="level">
+                  {#if section.mute}<Control control={section.mute} {headset} variant="mute" />{/if}
+                  <div class="grow"><Control control={section.level} {headset} variant="nested" /></div>
+                </div>
+              {:else if section.kind === "feature"}
+                <Control control={section.toggle} {headset} />
+                {#if section.amount}
+                  <div class="reveal" class:shown={headset.values[section.toggle.id] === true} inert={headset.values[section.toggle.id] !== true}>
+                    <div><Control control={section.amount} {headset} variant="nested" /></div>
+                  </div>
+                {/if}
+              {:else if section.kind === "equalizer"}
+                <div class="equalizer">
+                  {#if section.toggle}
+                    <Control control={section.toggle} {headset} />
+                  {/if}
+                  {#if section.preset}<Control control={section.preset} {headset} variant="bare" />{/if}
+                  <Control control={section.bands} {headset} />
+                </div>
+              {:else}
+                <Control control={section.control} {headset} />
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/key}
+    </aside>
+  {/if}
+
+  {#if message}
+    <p class="message" role="status" transition:fly={{ y: 12 * move, duration: 220 * move }}>{message}</p>
+  {/if}
+</div>
 
 <style>
-  :global(:root) {
-    color-scheme: dark light;
+  .app {
+    position: relative;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    background: radial-gradient(90% 70% at 50% 45%, #12151a, var(--bg) 70%);
   }
 
-  main {
-    max-width: 40rem;
-    margin: 2rem auto;
-    padding: 0 1rem;
-    font: 1rem/1.6 system-ui, "Segoe UI", sans-serif;
+  header {
+    position: absolute;
+    inset: 0 0 auto 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1.1rem 1.6rem;
+    pointer-events: none;
   }
 
-  h2 {
-    font-size: 1.1rem;
-    margin: 1.5rem 0 0.25rem;
+  header > * {
+    pointer-events: auto;
   }
 
-  button {
-    font: inherit;
-    padding: 0.35rem 1rem;
+  .brand {
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: 0.32em;
+    text-transform: uppercase;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .battery {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
     margin-right: 0.5rem;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cell {
+    width: 1.8rem;
+    height: 0.7rem;
+    padding: 1px;
+    border: 1px solid var(--line-strong);
+    border-radius: 3px;
+  }
+
+  .cell span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    border-radius: 1px;
+  }
+
+  .low .cell span {
+    background: var(--danger);
+  }
+
+  .icon {
+    display: grid;
+    place-items: center;
+    width: 2.3rem;
+    height: 2.3rem;
+    padding: 0;
+    color: var(--dim);
+  }
+
+  .spinning :global(svg) {
+    animation: spin 0.9s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .welcome {
+    position: absolute;
+    inset: auto 0 9vh 0;
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .welcome button {
+    pointer-events: auto;
+  }
+
+  .welcome p {
+    margin: 0.8rem 0 0;
+    font-size: 0.85rem;
+    color: var(--dim);
+  }
+
+  .primary {
+    padding: 0.75rem 3rem;
+    font-weight: 600;
+    color: #06130b;
+    background: var(--accent);
+    border-color: var(--accent);
+    border-radius: 999px;
+  }
+
+  .primary:hover:not(:disabled) {
+    background: #74dc9b;
+    border-color: #74dc9b;
+  }
+
+  .primary:disabled {
+    opacity: 0.6;
+  }
+
+  .flat {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+  }
+
+  .flat button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+    width: 7rem;
+    padding: 1.4rem 0;
+  }
+
+  .panel {
+    position: absolute;
+    top: 4.8rem;
+    right: clamp(0.75rem, 2.5vw, 2.5rem);
+    bottom: 1rem;
+    display: flex;
+    flex-direction: column;
+    width: min(27rem, 46vw);
+  }
+
+  .switcher {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    background: rgb(17 19 22 / 80%);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    backdrop-filter: blur(10px);
+  }
+
+  .switcher button {
+    display: grid;
+    flex: 1;
+    place-items: center;
+    height: 2.2rem;
+    padding: 0;
+    color: var(--dim);
+    border: 0;
+    border-radius: 999px;
+  }
+
+  .switcher button[aria-pressed="true"] {
+    color: var(--accent);
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+
+  .switcher .shut {
+    flex: 0 0 2.6rem;
+  }
+
+  .controls {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-top: 0.6rem;
+    scrollbar-width: none;
+  }
+
+  .card {
+    padding: 0.8rem 1rem;
+    margin-bottom: 0.5rem;
+    background: rgb(17 19 22 / 82%);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    backdrop-filter: blur(10px);
+  }
+
+  /* The preset list opens over the equalizer below it. */
+  .card:has(.equalizer) {
+    position: relative;
+    z-index: 2;
+  }
+
+  .level {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+  }
+
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* A level slides open under its switch when the switch is on. */
+  .reveal {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows 0.32s cubic-bezier(0.3, 0.7, 0.3, 1),
+      opacity 0.22s ease;
+  }
+
+  .reveal > div {
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  .reveal.shown {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .equalizer {
+    display: grid;
+    gap: 0.8rem;
+  }
+
+  .skeleton {
+    height: 1.45rem;
+    border-radius: 6px;
+    background: linear-gradient(90deg, var(--surface-2) 30%, #20242a 50%, var(--surface-2) 70%) 0 0 / 300% 100%;
+    animation: shimmer 1.3s linear infinite;
+  }
+
+  @keyframes shimmer {
+    to {
+      background-position: -150% 0;
+    }
+  }
+
+  .message {
+    position: fixed;
+    top: 4.6rem;
+    left: 50%;
+    translate: -50% 0;
+    width: max-content;
+    max-width: calc(100vw - 2rem);
+    margin: 0;
+    padding: 0.6rem 1rem;
+    background: var(--surface-2);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    z-index: 10;
+  }
+
+  @media (max-width: 820px) {
+    .panel {
+      top: 46%;
+      right: 0.6rem;
+      left: 0.6rem;
+      bottom: 0;
+      width: auto;
+    }
   }
 </style>

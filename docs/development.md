@@ -138,6 +138,13 @@ pnpm run preview
 `preview` serves the built site with its content security policy, which `pnpm run dev` leaves
 out. The port is fixed because Canal has to be told the exact origin.
 
+To work on the look without Canal or a headset, run `pnpm run dev` and open
+<http://localhost:5173/?demo>. It shows a pretend headset, and is left out of the built site.
+
+The headset in the picture is built in code (`src/scene/`), so there is no model file to
+download. It draws only while something is moving: the effects around it come to rest a few
+seconds after the page was last touched.
+
 ## Branches and commits
 
 `main` always builds and passes its tests. Work happens on a topic branch and is merged with a
@@ -146,7 +153,7 @@ work.
 
 | Branch prefix | For |
 | --- | --- |
-| `feature/` | new behaviour |
+| `feat/` | new behaviour |
 | `fix/` | bug fixes |
 | `security/` | hardening and safeguards |
 | `refactor/` | restructuring with no behaviour change |
