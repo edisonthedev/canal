@@ -1,0 +1,145 @@
+/** Everything the app knows about talking to Canal: pairing, then authenticated requests. */
+
+export const CANAL = "http://127.0.0.1:47821";
+
+export type PairingFailure = "blocked" | "cancelled" | "closed" | "unreachable";
+
+export class PairingError extends Error {
+  readonly reason: PairingFailure;
+  constructor(reason: PairingFailure) {
+    super(`pairing ${reason}`);
+    this.reason = reason;
+  }
+}
+
+/** Canal no longer accepts our token: it was restarted, or something else paired after us. */
+export class NotPaired extends Error {
+  constructor() {
+    super("not paired");
+  }
+}
+
+export interface PairPopup {
+  readonly closed: boolean;
+  postMessage(message: unknown, targetOrigin: string): void;
+  close(): void;
+}
+
+export interface PairMessage {
+  origin: string;
+  source: unknown;
+  data: unknown;
+}
+
+/** The parts of `window` that pairing needs, so tests can stand in for the browser. */
+export interface PairHost {
+  location: { origin: string };
+  open(url: string, name: string, features: string): PairPopup | null;
+  addEventListener(type: "message", listener: (event: PairMessage) => void): void;
+  removeEventListener(type: "message", listener: (event: PairMessage) => void): void;
+  setInterval(callback: () => void, ms: number): number;
+  clearInterval(id: number): void;
+}
+
+type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
+const browserFetch: Fetcher = (url, init) => fetch(url, init);
+
+/**
+ * True if Canal answers this site. A "no token" reply counts. If Canal is not running, or was not
+ * started for this site, the browser reports both as the same network failure.
+ */
+export async function isReachable(fetcher: Fetcher = browserFetch, base = CANAL): Promise<boolean> {
+  try {
+    await fetcher(`${base}/api/battery`, { cache: "no-store" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Opens Canal's pairing window and resolves with the token once the user clicks Allow.
+ *
+ * Must be called directly from a click, or the browser blocks the window. Messages are only
+ * believed when they come from Canal's origin and from the window opened here.
+ */
+export function pair(host: PairHost, reachable: () => Promise<boolean>, base = CANAL): Promise<string> {
+  const url = `${base}/pair?origin=${encodeURIComponent(host.location.origin)}`;
+  const popup = host.open(url, "canal-pair", "popup,width=420,height=460");
+  if (!popup) return Promise.reject(new PairingError("blocked"));
+
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let timer = 0;
+
+    const finish = (settle: () => void) => {
+      if (done) return;
+      done = true;
+      host.removeEventListener("message", onMessage);
+      host.clearInterval(timer);
+      settle();
+    };
+    const fail = (reason: PairingFailure) => finish(() => reject(new PairingError(reason)));
+
+    const onMessage = (event: PairMessage) => {
+      if (event.origin !== base || event.source !== popup) return;
+      const data = event.data as { canal?: unknown; token?: unknown } | null;
+      if (data?.canal === "hello") {
+        popup.postMessage({ canal: "ready" }, base);
+      } else if (data?.canal === "denied") {
+        fail("cancelled");
+      } else if (data?.canal === "token") {
+        const token = data.token;
+        if (typeof token === "string" && /^[0-9a-f]{32}$/.test(token)) finish(() => resolve(token));
+      }
+    };
+
+    host.addEventListener("message", onMessage);
+    timer = host.setInterval(() => {
+      if (popup.closed) fail("closed");
+    }, 400);
+    void reachable().then((ok) => {
+      if (ok || done) return;
+      popup.close();
+      fail("unreachable");
+    });
+  });
+}
+
+export type Battery =
+  | { connected: boolean; percent: number | null; charge: string; millivolts: number }
+  | { error: string };
+
+export class CanalClient {
+  readonly #token: string;
+  readonly #base: string;
+  readonly #fetch: Fetcher;
+
+  constructor(token: string, fetcher: Fetcher = browserFetch, base = CANAL) {
+    this.#token = token;
+    this.#fetch = fetcher;
+    this.#base = base;
+  }
+
+  async #call(path: string, body?: object): Promise<unknown> {
+    const headers: Record<string, string> = { "X-Bridge-Token": this.#token };
+    const init: RequestInit = { headers, cache: "no-store" };
+    if (body !== undefined) {
+      init.method = "POST";
+      init.body = JSON.stringify(body);
+      headers["Content-Type"] = "application/json";
+    }
+    const response = await this.#fetch(this.#base + path, init);
+    if (response.status === 401) throw new NotPaired();
+    return response.json();
+  }
+
+  async battery(): Promise<Battery> {
+    return (await this.#call("/api/battery")) as Battery;
+  }
+
+  /** Ends the pairing on Canal's side; the token stops working. */
+  async unpair(): Promise<void> {
+    await this.#call("/api/unpair", {});
+  }
+}
