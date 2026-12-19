@@ -85,9 +85,6 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
     pose.yaw -= 0.9;
     pose.distance += 1.8;
   }
-  let dragYaw = 0;
-  let dragPitch = 0;
-  let dragging = false;
   let cupGlow = 0.15;
   let micGlow = 0.15;
   let pulseAge = Infinity;
@@ -122,10 +119,6 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
     for (const part of ["yaw", "pitch", "distance", "x", "y", "z"] as const) pose[part] = step(pose[part], goal[part]);
     shift.x = step(shift.x, shiftX);
     shift.y = step(shift.y, shiftY);
-    if (!dragging) {
-      dragYaw = step(dragYaw, 0);
-      dragPitch = step(dragPitch, 0);
-    }
 
     cupGlow = step(cupGlow, soundMuted ? 1.6 : view === "sound" ? 0.9 : 0.25);
     micGlow = step(micGlow, micMuted ? 2.2 : view === "mic" ? 1.2 : 0.25);
@@ -145,7 +138,6 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
     }
     const progress = Math.min(pulseAge / PULSE_SECONDS, 1);
     for (const ring of model.pulses) {
-    if (model.focus.update(seconds, view, still)) moving = true;
       ring.visible = pulsing;
       ring.scale.setScalar(1 + progress * 0.75);
       ring.position.x = 0.27 + progress * 0.3;
@@ -153,8 +145,9 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
     model.pulseMaterial.opacity = (1 - progress) * 0.8;
 
     if (effects.update(seconds, time, view, still)) moving = true;
+    if (model.focus.update(seconds, view, still)) moving = true;
 
-    model.root.rotation.set(pose.pitch + dragPitch, pose.yaw + dragYaw, 0);
+    model.root.rotation.set(pose.pitch, pose.yaw, 0);
     model.root.updateMatrixWorld();
     target.set(pose.x, pose.y, pose.z).applyMatrix4(model.root.matrixWorld);
     const { clientWidth: width, clientHeight: height } = canvas;
@@ -175,7 +168,7 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
       time += seconds * Math.min(lively, 1);
       lively -= seconds;
     }
-    dirty = moving || dragging;
+    dirty = moving;
     if (dirty || ambient) request();
     else last = 0;
   }
@@ -220,31 +213,6 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
   });
   resize.observe(canvas);
 
-  // Drag to look around; it springs back on release.
-  let fromX = 0;
-  let fromY = 0;
-  const down = (event: PointerEvent) => {
-    dragging = true;
-    fromX = event.clientX;
-    fromY = event.clientY;
-    canvas.setPointerCapture(event.pointerId);
-  };
-  const move = (event: PointerEvent) => {
-    if (!dragging) return;
-    dragYaw += (event.clientX - fromX) * 0.008;
-    dragPitch = Math.max(-0.5, Math.min(0.5, dragPitch + (event.clientY - fromY) * 0.005));
-    fromX = event.clientX;
-    fromY = event.clientY;
-    changed();
-  };
-  const up = () => {
-    dragging = false;
-    changed();
-  };
-  canvas.addEventListener("pointerdown", down);
-  canvas.addEventListener("pointermove", move);
-  canvas.addEventListener("pointerup", up);
-  canvas.addEventListener("pointercancel", up);
   canvas.addEventListener("webglcontextrestored", changed);
 
   return {
@@ -277,10 +245,6 @@ export async function createScene(canvas: HTMLCanvasElement, first: View, still:
     dispose() {
       if (frame) cancelAnimationFrame(frame);
       resize.disconnect();
-      canvas.removeEventListener("pointerdown", down);
-      canvas.removeEventListener("pointermove", move);
-      canvas.removeEventListener("pointerup", up);
-      canvas.removeEventListener("pointercancel", up);
       canvas.removeEventListener("webglcontextrestored", changed);
       effects.dispose();
       model.dispose();

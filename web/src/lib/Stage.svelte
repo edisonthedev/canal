@@ -98,12 +98,6 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    cursor: grab;
-    touch-action: pan-y;
-  }
-
-  canvas:active {
-    cursor: grabbing;
   }
 
   /* A marker sits on its point of the model; `translate` follows it frame by frame. */
