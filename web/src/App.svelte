@@ -20,8 +20,7 @@
     blocked: "Your browser blocked the pairing window. Allow pop-ups for this site and try again.",
     cancelled: "You cancelled. Nothing was shared.",
     closed: "The pairing window was closed before you allowed it.",
-    unreachable:
-      "Canal did not answer. Check that it is running, that it was started with --allow-origin for this site, and that your browser may reach your local network.",
+    unreachable: `Canal did not answer. Check that it is running, started with --allow-origin ${location.origin}, and that your browser may reach your local network.`,
   };
 
   let client: Session | null = null;

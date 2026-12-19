@@ -11,7 +11,8 @@ does, there was no good reason for it to need hundreds of megabytes of backgroun
 Canal does the same job in half a megabyte.
 
 It comes in two parts: the bridge, a small Windows program, and a web app that shows the headset
-in 3D and puts its settings beside the part they change.
+in 3D and puts its settings beside the part they change. The app is at
+<https://edisonthedev.github.io/canal/>.
 
 ```mermaid
 flowchart LR
@@ -67,8 +68,18 @@ cargo build --release
 Open <http://127.0.0.1:47821/> for the built-in test page, which has a control for everything
 above. `canalctl.exe` is a small command-line tool for scripting and debugging.
 
-For the web app, start Canal with `--allow-origin http://localhost:5173` and, with Node and pnpm
-installed:
+To use the hosted app, start Canal naming its origin, open
+<https://edisonthedev.github.io/canal/> and press Connect:
+
+```powershell
+.\target\x86_64-pc-windows-gnullvm\release\canal.exe --allow-origin https://edisonthedev.github.io
+```
+
+Canal asks you to allow the page in a small window, and Chrome-based browsers ask once whether
+the site may reach apps on your device. Both are needed.
+
+To run the web app yourself instead, start Canal with `--allow-origin http://localhost:5173` and,
+with Node and pnpm installed:
 
 ```powershell
 cd web
@@ -79,8 +90,8 @@ pnpm run preview
 
 Then open <http://localhost:5173/> and press Connect.
 
-To let a hosted web page use it, start Canal with `--allow-origin https://<your site>`. The page
-then asks to connect in a small window where you click Allow (see [security](docs/security.md)).
+To let a web page of your own use it, start Canal with `--allow-origin https://<your site>`
+(see [security](docs/security.md)).
 
 The THX controls rely on the THX audio components that Synapse installed. Synapse itself does
 not need to be running.
@@ -112,8 +123,7 @@ env.ps1    activates the project-local toolchain for one shell session
 ## Status
 
 Working and tested on the BlackShark V2 Pro (2020, USB `1532:0528`) on Windows 11. Still to
-come: a hosted copy of the web app, a packaged release of the bridge, a per-app volume mixer,
-and a Linux backend.
+come: a packaged release of the bridge, a per-app volume mixer, and a Linux backend.
 
 Canal is a personal project and is not affiliated with or endorsed by Razer. "Razer",
 "BlackShark" and "THX" belong to their owners. No vendor files are included in this repository.
