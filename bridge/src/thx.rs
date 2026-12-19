@@ -184,11 +184,14 @@ fn version_of(name: &str) -> Vec<u64> {
     name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
 }
 
+/// Shown in the web app when the library is not there, so it says what to do about it.
+const NO_LIBRARY: &str = "Razer's THX library was not found. Install Razer Synapse and let it set up the headset once.";
+
 /// Newest ThxV3Native_*.dll in Synapse's install folder.
 pub fn find_dll() -> Result<PathBuf, String> {
     let base = env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
     let dir = PathBuf::from(base).join(r"Razer\RazerAppEngine\User Data\Apps\Common\thxv3common");
-    let rd = fs::read_dir(&dir).map_err(|e| format!("THX folder not found ({}): {e}", dir.display()))?;
+    let rd = fs::read_dir(&dir).map_err(|_| NO_LIBRARY)?;
     let mut best: Option<(Vec<u64>, PathBuf)> = None;
     for entry in rd.flatten() {
         let p = entry.path();
@@ -197,7 +200,7 @@ pub fn find_dll() -> Result<PathBuf, String> {
             best = Some((version_of(&name), p));
         }
     }
-    best.map(|(_, p)| p).ok_or_else(|| format!("no ThxV3Native DLL in {}", dir.display()))
+    best.map(|(_, p)| p).ok_or_else(|| NO_LIBRARY.to_string())
 }
 
 impl Drop for Thx {
