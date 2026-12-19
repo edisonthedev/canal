@@ -11,6 +11,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\Canal'
 $exe = Join-Path $dir 'canal.exe'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $programs = Join-Path ([Environment]::GetFolderPath('Programs')) ''
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{62A84D16-9AFD-486B-B355-9B051657485E}_is1'
 $origin = 'https://edisonthedev.github.io'
 $api = 'http://127.0.0.1:47821'
 
@@ -54,6 +55,8 @@ $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($exe))
 Assert ($text -notmatch 'VCRUNTIME|api-ms-win-crt') 'it needs no Visual C++ runtime'
 Assert ((Get-RunValue) -eq "`"$exe`" --allow-origin $origin") 'it starts at sign-in, for the hosted app'
 Assert (Test-Path "${programs}Start Canal.lnk") 'it has a Start menu entry'
+Add-Type -AssemblyName System.Drawing
+Assert ([Drawing.Icon]::ExtractAssociatedIcon($exe).Width -gt 0) 'the program carries an icon'
 
 Assert (Wait-Until { (Get-Canal).Count -eq 1 }) 'Canal is running after setup'
 Assert ((Get-Status '/api/battery') -eq 401) 'it answers, and wants a token'
@@ -69,9 +72,18 @@ Assert (-not (Get-RunValue)) 'clearing the box removes the sign-in entry'
 Invoke-Quietly $Setup '/MERGETASKS=startup'
 Assert ([bool](Get-RunValue)) 'and ticking it brings it back'
 
-Invoke-Quietly (Join-Path $dir 'unins000.exe')
+# What Settings, Apps, Installed apps reads to list Canal and to remove it.
+$entry = Get-ItemProperty $uninstallKey
+Assert ($entry.DisplayName -eq 'Canal' -and $entry.DisplayVersion -eq $Version -and $entry.Publisher -eq 'edisonthedev') 'it is listed under installed apps with its name, version and publisher'
+Assert ($entry.DisplayIcon -eq $exe -and $entry.EstimatedSize -gt 0) 'with its icon and size'
+Assert ($entry.UninstallString -eq "`"$(Join-Path $dir 'unins000.exe')`"") 'and an uninstaller behind the button'
+
+# Run exactly the command Windows is given for removing it silently.
+if ($entry.QuietUninstallString -notmatch '^"([^"]+)"\s+(.+)$') { throw "FAILED: unexpected command $($entry.QuietUninstallString)" }
+$p = Start-Process $Matches[1] -ArgumentList $Matches[2] -PassThru
+Assert ($p.WaitForExit(120000) -and $p.ExitCode -eq 0) 'the registered uninstall command runs cleanly'
 Assert (Wait-Until { -not (Test-Path $dir) }) 'removing it removes the folder'
 Assert ((Get-Canal).Count -eq 0) 'and stops Canal'
 Assert (-not (Get-RunValue)) 'and the sign-in entry'
 Assert (-not (Test-Path "${programs}Start Canal.lnk")) 'and the Start menu entry'
-Assert (-not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{62A84D16-9AFD-486B-B355-9B051657485E}_is1')) 'and the entry under installed apps'
+Assert (-not (Test-Path $uninstallKey)) 'and the entry under installed apps'
