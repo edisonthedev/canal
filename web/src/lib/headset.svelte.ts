@@ -1,0 +1,186 @@
+/**
+ * What the app knows about the headset, and how it changes it without hammering it.
+ *
+ * Canal refuses a control that is still applying its last change, so the app waits instead of
+ * being refused: switches and presets are locked meanwhile, while sliders stay draggable and only
+ * the newest position is sent once the control has settled. What is shown after a change is what
+ * the device reports back, not what was asked for.
+ */
+
+import { NotPaired, type Battery, type CanalClient, type Control, type Value } from "./canal";
+
+export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq">;
+
+const UNREACHABLE = "Could not reach Canal.";
+
+export class Headset {
+  controls = $state.raw<Control[]>([]);
+  battery = $state.raw<Battery | null>(null);
+  values = $state<Record<string, Value>>({});
+  errors = $state<Record<string, string>>({});
+  locked = $state<Record<string, boolean>>({});
+  resetting = $state<Record<string, boolean>>({});
+  reading = $state(false);
+
+  readonly #bridge: Bridge;
+  readonly #lost: (error: NotPaired) => void;
+  /** The last value the device itself reported, to fall back to when a change fails. */
+  readonly #confirmed = new Map<string, Value>();
+  /** Counts local edits, so a late answer never overwrites something newer. */
+  readonly #edits = new Map<string, number>();
+  readonly #pending = new Map<string, Value>();
+  readonly #timers = new Set<ReturnType<typeof setTimeout>>();
+  #readAgain = false;
+  #closed = false;
+
+  constructor(bridge: Bridge, lost: (error: NotPaired) => void) {
+    this.#bridge = bridge;
+    this.#lost = lost;
+  }
+
+  /** Reads everything. Also fetches the control list, if that has not worked yet. */
+  async refresh(): Promise<void> {
+    if (this.reading) {
+      this.#readAgain = true;
+      return;
+    }
+    this.reading = true;
+    try {
+      if (this.controls.length === 0) this.controls = await this.#bridge.controls();
+      do {
+        this.#readAgain = false;
+        const before = new Map(this.#edits);
+        const state = await this.#bridge.state();
+        if (this.#closed) return;
+        this.battery = state.battery;
+        for (const { id } of this.controls) {
+          if (this.#edits.get(id) !== before.get(id) || this.locked[id]) continue;
+          const value = state.values[id];
+          if (value !== undefined) {
+            this.values[id] = value;
+            this.#confirmed.set(id, value);
+          }
+          this.errors[id] = state.errors[id] ?? "";
+        }
+      } while (this.#readAgain);
+    } finally {
+      this.reading = false;
+    }
+  }
+
+  /** Shows a value while it is being dragged, without sending it. */
+  preview(id: string, value: Value): void {
+    this.values[id] = value;
+    this.#edits.set(id, (this.#edits.get(id) ?? 0) + 1);
+  }
+
+  change(control: Control, value: Value): void {
+    const { id } = control;
+    if (this.#closed || this.resetting[id] || (this.locked[id] && !isContinuous(control))) return;
+    this.preview(id, value);
+    if (this.locked[id]) this.#pending.set(id, value);
+    else void this.#send(control, value);
+  }
+
+  async resetEq(control: Control): Promise<void> {
+    const { id } = control;
+    if (this.#closed || this.locked[id]) return;
+    this.locked[id] = this.resetting[id] = true;
+    this.errors[id] = "";
+    let wait = control.settle_ms;
+    try {
+      const outcome = await this.#bridge.resetEq(id);
+      if (this.#closed) return;
+      if (outcome.ok) {
+        this.preview(id, outcome.value);
+        this.#confirmed.set(id, outcome.value);
+      } else {
+        this.errors[id] = outcome.error;
+        wait = outcome.retry_after_ms ?? wait;
+      }
+    } catch (error) {
+      this.resetting[id] = false;
+      this.#failed(id, error);
+      return;
+    }
+    this.#later(wait, () => {
+      this.locked[id] = this.resetting[id] = false;
+    });
+  }
+
+  /** Drops anything still waiting to be sent. */
+  close(): void {
+    this.#closed = true;
+    for (const timer of this.#timers) clearTimeout(timer);
+    this.#timers.clear();
+    this.#pending.clear();
+  }
+
+  async #send(control: Control, value: Value): Promise<void> {
+    const { id } = control;
+    this.locked[id] = true;
+    this.errors[id] = "";
+    const edit = this.#edits.get(id);
+    let wait = control.settle_ms;
+    try {
+      const outcome = await this.#bridge.set(id, value);
+      if (this.#closed) return;
+      if (outcome.ok) {
+        this.#confirmed.set(id, outcome.value);
+        if (this.#edits.get(id) === edit) this.values[id] = outcome.value;
+        // A preset moves other settings with it, so read them all again.
+        if (control.kind === "choice") this.refresh().catch((error: unknown) => this.#report(id, error));
+      } else {
+        this.errors[id] = outcome.error;
+        wait = outcome.retry_after_ms ?? wait;
+        // A paced slider tries again with its newest position. A switch is not repeated behind
+        // the user's back: it goes back and they can press it again.
+        if (outcome.retry_after_ms !== undefined && isContinuous(control)) {
+          if (!this.#pending.has(id)) this.#pending.set(id, value);
+        } else {
+          this.#pending.delete(id);
+          this.#revert(id);
+        }
+      }
+    } catch (error) {
+      this.#failed(id, error);
+      return;
+    }
+    this.#later(wait, () => {
+      const next = this.#pending.get(id);
+      if (next === undefined) {
+        this.locked[id] = false;
+      } else {
+        this.#pending.delete(id);
+        void this.#send(control, next);
+      }
+    });
+  }
+
+  #failed(id: string, error: unknown): void {
+    this.#pending.delete(id);
+    this.#revert(id);
+    this.locked[id] = false;
+    this.#report(id, error);
+  }
+
+  #report(id: string, error: unknown): void {
+    if (error instanceof NotPaired) this.#lost(error);
+    else this.errors[id] = UNREACHABLE;
+  }
+
+  #revert(id: string): void {
+    const value = this.#confirmed.get(id);
+    if (value !== undefined) this.values[id] = value;
+  }
+
+  #later(ms: number, action: () => void): void {
+    const timer = setTimeout(() => {
+      this.#timers.delete(timer);
+      action();
+    }, ms);
+    this.#timers.add(timer);
+  }
+}
+
+const isContinuous = (control: Control) => control.kind === "slider" || control.kind === "eq";

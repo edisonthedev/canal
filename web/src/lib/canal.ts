@@ -110,6 +110,32 @@ export type Battery =
   | { connected: boolean; percent: number | null; charge: string; millivolts: number }
   | { error: string };
 
+/** A control's value as Canal reports it. `null` means the device cannot be asked. */
+export type Value = boolean | number | string | number[] | null;
+
+export interface Control {
+  id: string;
+  group: string;
+  label: string;
+  kind: "toggle" | "slider" | "eq" | "choice";
+  /** How long Canal leaves this control alone after a change. */
+  settle_ms: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  choices?: string[];
+  resettable?: boolean;
+}
+
+export interface State {
+  battery: Battery;
+  values: Record<string, Value>;
+  errors: Record<string, string>;
+}
+
+/** `retry_after_ms` is only present when Canal is pacing us: the same change will work then. */
+export type Outcome = { ok: true; value: Value } | { ok: false; error: string; retry_after_ms?: number };
+
 export class CanalClient {
   readonly #token: string;
   readonly #base: string;
@@ -136,6 +162,23 @@ export class CanalClient {
 
   async battery(): Promise<Battery> {
     return (await this.#call("/api/battery")) as Battery;
+  }
+
+  async controls(): Promise<Control[]> {
+    return (await this.#call("/api/controls")) as Control[];
+  }
+
+  /** Reads every control. Takes a few seconds on real hardware. */
+  async state(): Promise<State> {
+    return (await this.#call("/api/state")) as State;
+  }
+
+  async set(id: string, value: Value): Promise<Outcome> {
+    return (await this.#call("/api/set", { id, value })) as Outcome;
+  }
+
+  async resetEq(id: string): Promise<Outcome> {
+    return (await this.#call("/api/eq_reset", { id })) as Outcome;
   }
 
   /** Ends the pairing on Canal's side; the token stops working. */
