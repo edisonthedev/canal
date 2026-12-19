@@ -1,5 +1,7 @@
 // Writes the model the site ships: the full model without the triangles no camera in the app can
-// ever show. Run it after changing the model or the camera views:  pnpm run trim
+// ever show, and with its surface directions in one byte per axis (KHR_mesh_quantization), finer
+// than the shading on screen can tell. Run it after changing the model or the camera views:
+// pnpm run trim
 import { readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -87,11 +89,12 @@ function write(keep) {
   const accessors = [];
   const chunks = [];
   let length = 0;
-  const add = (array, type, target, extra = {}) => {
+  const add = (array, type, target, extra = {}, stride = 0) => {
     const bytes = Buffer.from(array.buffer, array.byteOffset, array.byteLength);
-    views.push({ buffer: 0, byteOffset: length, byteLength: bytes.length, target });
-    const componentType = array instanceof Float32Array ? 5126 : array instanceof Uint16Array ? 5123 : 5125;
-    accessors.push({ bufferView: views.length - 1, componentType, count: array.length / (type === "VEC3" ? 3 : 1), type, ...extra });
+    views.push({ buffer: 0, byteOffset: length, byteLength: bytes.length, target, ...(stride && { byteStride: stride }) });
+    const componentType = array instanceof Float32Array ? 5126 : array instanceof Int8Array ? 5120 : array instanceof Uint16Array ? 5123 : 5125;
+    const width = type !== "VEC3" ? 1 : stride ? stride / array.BYTES_PER_ELEMENT : 3;
+    accessors.push({ bufferView: views.length - 1, componentType, count: array.length / width, type, ...extra });
     const padding = (4 - (bytes.length % 4)) % 4;
     chunks.push(bytes, Buffer.alloc(padding));
     length += bytes.length + padding;
@@ -117,17 +120,18 @@ function write(keep) {
       }
     }
     const position = new Float32Array(moved.size * 3);
-    const normal = new Float32Array(moved.size * 3);
+    // Three bytes and one of padding: vertex data must start on a multiple of four.
+    const normal = new Int8Array(moved.size * 4);
     for (const [from, to] of moved) {
       position.set(prim.local.subarray(from * 3, from * 3 + 3), to * 3);
-      normal.set(prim.normal.subarray(from * 3, from * 3 + 3), to * 3);
+      for (let axis = 0; axis < 3; axis++) normal[to * 4 + axis] = Math.round(prim.normal[from * 3 + axis] * 127);
     }
     const bound = (pick) => [0, 1, 2].map((axis) => pick(...position.filter((_, i) => i % 3 === axis)));
     meshes[prim.mesh].primitives.push({
       ...glb.json.meshes[prim.mesh].primitives[prim.part],
       attributes: {
         POSITION: add(position, "VEC3", 34962, { min: bound(Math.min), max: bound(Math.max) }),
-        NORMAL: add(normal, "VEC3", 34962),
+        NORMAL: add(normal, "VEC3", 34962, { normalized: true }, 4),
       },
       indices: add(moved.size > 65535 ? Uint32Array.from(index) : Uint16Array.from(index), "SCALAR", 34963),
     });
@@ -138,7 +142,8 @@ function write(keep) {
   const remaining = meshes.filter((mesh, i) => mesh.primitives.length && renumber.set(i, renumber.size));
   const nodes = glb.json.nodes.map(({ mesh, ...node }) => (renumber.has(mesh) ? { ...node, mesh: renumber.get(mesh) } : node));
 
-  const json = { ...glb.json, nodes, meshes: remaining, accessors, bufferViews: views, buffers: [{ byteLength: length }] };
+  const quantized = ["KHR_mesh_quantization"];
+  const json = { ...glb.json, extensionsUsed: quantized, extensionsRequired: quantized, nodes, meshes: remaining, accessors, bufferViews: views, buffers: [{ byteLength: length }] };
   const text = Buffer.from(JSON.stringify(json));
   const chunk = (data, kind) => {
     const header = Buffer.alloc(8);

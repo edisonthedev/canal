@@ -138,6 +138,12 @@
     border-radius: 9px;
   }
 
+  /* The list is already the thing in focus: a quiet edge is enough. */
+  input:focus-visible {
+    outline: none;
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
   ul {
     max-height: 15rem;
     margin: 0.4rem 0 0;

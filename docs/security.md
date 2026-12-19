@@ -21,7 +21,7 @@ network requests or run commands, and Windows is told not to let the process sta
 | A bad value reaches the hardware | Every value is range-checked, names must come from the engine's own list, and EQ values are limited to plus or minus 12 dB. |
 | A client hammers the headset or audio stack | Every control has a grace time after each change, during which it is not touched again: 80 ms for audio sliders, 150 ms for the equalizer, 500 ms for switches, 800 ms for THX Spatial Audio, 1 s for presets, headset-stored settings and the equalizer reset. Switches and presets share a budget of 12 per 5 seconds, and all changes together are capped at 12 per second. A client that keeps changing things faster than a person using the app does is slowed step by step, then held altogether for 8 seconds, and hammering a hold does not stretch it. After three engine failures in a row the engine is left alone for 10 seconds. A throttled request gets HTTP 429 with `retry_after_ms`. Refused and invalid requests cost nothing, so hammering a control cannot keep it locked. These numbers can be tuned only by whoever starts Canal (`--tune`), only within hard safe ranges, and never while it runs. |
 | A bug or hostile request writes something dangerous to the headset | Only three commands can ever be sent (battery read, auto power-off, sidetone), each with limits, enforced in one place. There is no firmware, wireless pairing, reset or generic write. |
-| A tampered or swapped Razer library is loaded | The library's signature is verified before loading, and it is loaded from its own folder and System32 only. |
+| A tampered or swapped Razer library is loaded | The library must carry a valid signature from Razer USA Ltd. It cannot be changed between the check and the load, and it is loaded from its own folder and System32 only. |
 | The bridge is exploited and used to run something | Child-process creation is disabled, remote and low-integrity images are blocked, and legacy extension points are off. |
 
 ```mermaid
@@ -39,13 +39,20 @@ A request has to get through every stage, in order, to reach the hardware.
 
 ## What it cannot protect against
 
-Be clear about the limit: **a program already running as you can use Canal.** The token is
-handed to the page Canal serves, and anything on your account can fetch that page and read it.
-This is true of every local service, and there is no honest way around it from inside the
-process. What Canal does is keep the damage small. A program that gets in can change your
+Be clear about the limit: **a program already running on this computer can use Canal.** The
+token is handed to the page Canal serves, and a program can fetch that page and read it. That
+includes programs under another Windows account on the same PC, since a loopback port is shared
+by everyone signed in. Treat Canal as belonging to a PC whose other users you trust. What Canal does is keep the damage small. A program that gets in can change your
 headset settings, which is annoying and reversible, and it cannot use Canal to listen to the
 microphone, read files or run commands. It could do none of that worse than it already can on
 its own.
+
+## Why plain HTTP
+
+Canal speaks HTTP on `127.0.0.1`. That traffic never leaves the computer, and reading it needs
+administrator rights, which would already give away everything else. TLS would mean adding a
+certificate authority of Canal's own to your machine's trust store, a far bigger risk than the
+one it removes. The hosted web app itself is served over HTTPS.
 
 ## Pairing a hosted web page
 
@@ -81,7 +88,14 @@ sequenceDiagram
 - The app token is separate from the built-in page's token. It works only with the allowed
   `Origin`, only on the control routes, and not for quitting Canal or reading its own page.
 - Pairing again replaces the token. The app can also end it (`POST /api/unpair`), and it is gone
-  when Canal exits. Nothing is written to disk.
+  when Canal exits. Canal writes nothing to disk.
+- The web app keeps the token in the tab's session storage, so reloading the page stays
+  connected. Closing the tab or disconnecting discards it. A browser may save that storage with
+  the tab to restore it later; the token stops working when Canal exits. Another page on the
+  same origin, opened later in that tab, could read it: the same trust as below.
+- The app refuses to start inside another site's frame, loads nothing from third parties, and
+  may talk only to its own host and `127.0.0.1:47821`. After the first visit it opens without a
+  connection, from files kept by its own service worker, which never touches requests to Canal.
 
 Know what you are trusting:
 
@@ -103,6 +117,9 @@ Know what you are trusting:
   by navigation and only for the named site; a ticket works once and only from the window;
   look-alike origins, swapped tokens and unlisted routes are refused; a new pairing or an unpair
   ends the old token.
+- Raw hostile requests against the running program: forged `Host` and `Origin` headers, guessed
+  and reused tokens and tickets, smuggling and oversized framing, broken JSON, about a thousand
+  randomly damaged requests and held-open connections. It stayed up with flat memory.
 - Process mitigations were read back from Windows for the running process.
 - All 27 controls were changed and restored on hardware and compared with a snapshot. This
   shows the settings round-trip, not that every effect is audible; see the protocol notes.

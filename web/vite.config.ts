@@ -6,7 +6,7 @@ import { defineConfig, type Plugin } from "vite";
 // Added at build time: the dev server needs inline code and a socket.
 const POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-  "connect-src 'self' http://127.0.0.1:47821; base-uri 'none'; form-action 'none'";
+  "connect-src 'self' http://127.0.0.1:47821; worker-src 'self'; base-uri 'none'; form-action 'none'";
 
 const contentSecurityPolicy: Plugin = {
   name: "content-security-policy",
@@ -16,10 +16,56 @@ const contentSecurityPolicy: Plugin = {
   ],
 };
 
+// Canal is on this computer, so the app should open without the internet too. This writes a small
+// service worker that keeps the app's own files. The page itself is always asked for first, so a
+// new version is picked up as soon as there is a connection. Requests to Canal go to another
+// origin and are never touched.
+const offline: Plugin = {
+  name: "offline",
+  apply: "build",
+  enforce: "post",
+  generateBundle(_, bundle) {
+    const files = ["./", "favicon.svg", ...Object.keys(bundle).filter((file) => file !== "index.html")];
+    const page = bundle["index.html"];
+    // Changes whenever any file does: the other names carry their own content hashes.
+    let version = 2166136261;
+    for (const char of files.join() + (page?.type === "asset" ? String(page.source) : "")) {
+      version = Math.imul(version ^ char.charCodeAt(0), 16777619) >>> 0;
+    }
+    this.emitFile({ type: "asset", fileName: "sw.js", source: worker(`canal-${version.toString(36)}`, files) });
+  },
+};
+
+const worker = (cache: string, files: string[]) => `// Written by the build: see vite.config.ts.
+const CACHE = ${JSON.stringify(cache)};
+const FILES = ${JSON.stringify(files)};
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)));
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((names) => Promise.all(names.filter((name) => name.startsWith("canal-") && name !== CACHE).map((name) => caches.delete(name)))),
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (request.method !== "GET" || !request.url.startsWith(self.registration.scope)) return;
+  const fromCache = (key) => caches.open(CACHE).then((cache) => cache.match(key, { ignoreVary: true }));
+  if (request.mode === "navigate") {
+    event.respondWith(fetch(request).catch(async () => (await fromCache("./")) ?? Response.error()));
+  } else {
+    event.respondWith(fromCache(request).then((hit) => hit ?? fetch(request)));
+  }
+});
+`;
+
 export default defineConfig({
   // Relative paths, so the site works under any folder (GitHub Pages serves it from /canal/).
   base: "./",
-  plugins: [svelte(), contentSecurityPolicy],
+  plugins: [svelte(), contentSecurityPolicy, offline],
   // The 3D library is one large chunk loaded after the page. `pnpm run size` holds the real budget.
   build: { chunkSizeWarningLimit: 700 },
   // The headset model is a file the page fetches, like any picture or font.

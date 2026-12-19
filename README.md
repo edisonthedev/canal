@@ -10,6 +10,9 @@ It exists because Synapse stopped starting here, and once it was clear what Syna
 does, there was no good reason for it to need hundreds of megabytes of background processes.
 Canal does the same job in half a megabyte.
 
+It comes in two parts: the bridge, a small Windows program, and a web app that shows the headset
+in 3D and puts its settings beside the part they change.
+
 ```mermaid
 flowchart LR
     page["Web page"] -- "HTTP, 127.0.0.1 only" --> canal
@@ -46,7 +49,7 @@ xychart-beta
 ```
 
 The Synapse figure is the rough total of its processes while it is running. The executable is
-about 460 KB. It uses no CPU while idle, runs at below-normal priority with
+about 500 KB. It uses no CPU while idle, runs at below-normal priority with
 Windows' efficiency hint, and has no window, tray icon, service, installer or telemetry. The
 THX library is only loaded the first time an effect is requested.
 
@@ -63,6 +66,18 @@ cargo build --release
 
 Open <http://127.0.0.1:47821/> for the built-in test page, which has a control for everything
 above. `canalctl.exe` is a small command-line tool for scripting and debugging.
+
+For the web app, start Canal with `--allow-origin http://localhost:5173` and, with Node and pnpm
+installed:
+
+```powershell
+cd web
+pnpm install
+pnpm run build
+pnpm run preview
+```
+
+Then open <http://localhost:5173/> and press Connect.
 
 To let a hosted web page use it, start Canal with `--allow-origin https://<your site>`. The page
 then asks to connect in a small window where you click Allow (see [security](docs/security.md)).
@@ -82,7 +97,7 @@ against, are in [security](docs/security.md).
 
 ```
 bridge/    the Rust service and its command-line tool
-web/       the web app (in progress, will be hosted on GitHub Pages)
+web/       the web app
 docs/      architecture, protocol, security and development notes
 env.ps1    activates the project-local toolchain for one shell session
 ```
@@ -97,7 +112,8 @@ env.ps1    activates the project-local toolchain for one shell session
 ## Status
 
 Working and tested on the BlackShark V2 Pro (2020, USB `1532:0528`) on Windows 11. Still to
-come: the web app, a per-app volume mixer, and a Linux backend.
+come: a hosted copy of the web app, a packaged release of the bridge, a per-app volume mixer,
+and a Linux backend.
 
 Canal is a personal project and is not affiliated with or endorsed by Razer. "Razer",
 "BlackShark" and "THX" belong to their owners. No vendor files are included in this repository.

@@ -44,10 +44,11 @@ const HOLD_AT: usize = 15;
 const WARM_GAP_MS: usize = 16;
 const HOT_GAP_MS: usize = 17;
 const HOLD_S: usize = 18;
+const EAGER_MS: usize = 19;
 
 /// Grace times and gaps are in milliseconds, windows, rests and holds in seconds, the rest are
 /// counts.
-pub const KNOBS: [Knob; 19] = [
+pub const KNOBS: [Knob; 20] = [
     // Grace time after a change, per kind of control. Sliders stay draggable at about 12 a second.
     knob("slider_ms", 80, 40, 500),
     knob("eq_ms", 150, 60, 1000),
@@ -72,6 +73,8 @@ pub const KNOBS: [Knob; 19] = [
     knob("warm_gap_ms", 1200, 600, 5000),
     knob("hot_gap_ms", 2000, 1200, 8000),
     knob("hold_s", 8, 3, 30),
+    // How soon after a wait ends another change counts as pushing.
+    knob("eager_ms", 600, 300, 1500),
 ];
 
 pub struct Tuning {
@@ -167,6 +170,9 @@ impl Tuning {
     pub fn hot_gap(&self) -> Duration {
         self.ms(HOT_GAP_MS)
     }
+    pub fn eager(&self) -> Duration {
+        self.ms(EAGER_MS)
+    }
     pub fn hold(&self) -> Duration {
         Duration::from_secs(self.values[HOLD_S])
     }
@@ -213,6 +219,7 @@ mod tests {
         assert_eq!(t.cooling_per_second(), 1.0);
         assert_eq!((t.warm_at(), t.hot_at(), t.hold_at()), (12.0, 18.0, 28.0));
         assert_eq!((t.warm_gap(), t.hot_gap(), t.hold()), (Duration::from_millis(1200), Duration::from_millis(2000), Duration::from_secs(8)));
+        assert_eq!(t.eager(), Duration::from_millis(600));
     }
 
     #[test]

@@ -107,6 +107,7 @@ canal.exe --tune spatial_ms=1200 --tune switch_ms=400
 | `warm_gap_ms` | 1200 | 600 - 5000 | space between heavy changes, first step |
 | `hot_gap_ms` | 2000 | 1200 - 8000 | space between heavy changes, second step |
 | `hold_s` | 8 | 3 - 30 | how long a hold lasts, in seconds |
+| `eager_ms` | 600 | 300 - 1500 | how soon after a wait another change counts as pushing |
 
 The ranges are the safety floor and ceiling. A value outside its range, an unknown name, a
 repeat or anything that is not plain digits makes Canal exit with code 2 instead of starting
@@ -122,13 +123,16 @@ you which other tests to update.
 
 The grace times above apply to everyone. The ladder is for someone who will not stop, and ordinary
 use should never meet it. Each change adds heat that drains away steadily: a switch adds 1, a
-preset or a headset setting 2, a slider move 0.1, and while slowed the same change adds two or
-three times as much. "Heavy" changes (switches, presets, headset settings, equalizer reset) are
-the ones it spaces out. Time the ladder itself makes someone wait drains nothing.
+preset or a headset setting 1.5, a slider move 0.1. "Heavy" changes (switches, presets, headset
+settings, equalizer reset) are the ones it spaces out. Someone slowed who presses again as soon as
+they are let is pushing: the change adds two or three times as much and the wait drains nothing.
+Someone who pauses first cools as anyone does.
 
 The simulated people in `controls.rs` are the specification. Some look around, compare a sound,
 try presets, fidget or drag sliders, plus two thousand random sessions, and none of them may
-reach the first step. Others mash buttons and must be held within 35 seconds. Change a default
+reach the first step. So must anyone unhurried (a switch every 1.2 s or a preset every 1.5 s, for
+as long as they like), and someone slowed who eases off must be let go. Others mash buttons and
+must be held within 50 seconds. Change a default
 and these tests say who it now affects.
 
 A reply to a change carries `"pace":{"level":1,"hold_ms":1200}` only while the ladder is pressing:
@@ -170,6 +174,12 @@ The headset is drawn only while there is one to control. Otherwise a red power s
 not connected, switched off, or Canal not answering. The app looks every 10 seconds while the
 headset is on and every 4 while waiting for it, and not at all while the page is hidden.
 
+A lost connection sorts itself out. Whatever could have made the screen untrue (an unanswered
+request, the headset switched off, a long absence) marks it stale, and everything is read again
+as soon as that is possible. If Canal was restarted, the app says so and asks to connect again.
+Reloading the tab keeps the pairing. The built site also keeps its own files with a service
+worker, so it opens without internet; to see a new build, reload once with a connection.
+
 The headset in the picture is an original model with no logos or textures. The Sound menu keeps
 the right ear cup solid and the Microphone menu keeps the mic; the rest of the headset turns to
 outlines. Each feature has an effect that shows only while its menu is open. The picture is drawn
@@ -178,7 +188,7 @@ touched.
 
 The whole model is `web/model/headset.full.glb`. The site ships `src/assets/headset.glb`, the same
 model without the triangles that no camera in the app can show, since the headset cannot be turned
-by hand. After changing the model or the camera views, rewrite it with:
+by hand, and with its normals stored in a byte per axis. After changing the model or the camera views, rewrite it with:
 
 ```sh
 pnpm run trim

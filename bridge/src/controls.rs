@@ -80,7 +80,7 @@ impl Limits {
 
     /// What one such change adds to the heat: more for those that take a full second to apply.
     fn weight(&self) -> f64 {
-        if self.settle >= Duration::from_secs(1) { 2.0 } else { 1.0 }
+        if self.settle >= Duration::from_secs(1) { 1.5 } else { 1.0 }
     }
 }
 
@@ -109,9 +109,9 @@ pub struct Pace {
 /// On top of the fixed limits there is a ladder for someone who will not stop. Every change adds
 /// heat, which drains away steadily. Ordinary use drains as fast as it arrives. Keeping on faster
 /// than that climbs: first switches must be further apart, then further still, and at the top
-/// everything is held for a few seconds. Persisting while slowed adds more heat per change, so
-/// the climb continues, and a quiet spell forgets it all. Time the ladder itself makes someone
-/// wait is not a quiet spell and drains nothing.
+/// everything is held for a few seconds. Someone slowed who presses again the moment they are
+/// let is pushing: their changes add more heat and the wait drains nothing, so the climb goes
+/// on. Someone slowed who takes a breath first cools as anyone does, and is soon let off.
 struct Governor {
     recent: VecDeque<Instant>,
     switches: VecDeque<Instant>,
@@ -121,8 +121,11 @@ struct Governor {
     heat: f64,
     /// When `heat` was last drained up to.
     cooled: Instant,
-    /// The last accepted switch, preset or headset setting.
+    /// The last accepted switch, preset or headset setting, and the step of the ladder it left
+    /// things on. The step sets how long the next one has to wait, however much heat drains
+    /// meanwhile.
     last_heavy: Option<Instant>,
+    step: u8,
     held_until: Option<Instant>,
 }
 
@@ -137,6 +140,7 @@ impl Governor {
             heat: 0.0,
             cooled: Instant::now(),
             last_heavy: None,
+            step: 0,
             held_until: None,
         }
     }
@@ -152,9 +156,9 @@ impl Governor {
         u8::from(self.heat >= t.warm_at()) + u8::from(self.heat >= t.hot_at())
     }
 
-    /// How far apart the ladder wants switches at the moment.
-    fn gap(&self) -> Duration {
-        match self.rung() {
+    /// How far apart the ladder wants switches on a given step.
+    fn gap(step: u8) -> Duration {
+        match step {
             0 => Duration::ZERO,
             1 => tuning::get().warm_gap(),
             _ => tuning::get().hot_gap(),
@@ -163,7 +167,7 @@ impl Governor {
 
     /// How much longer a switch has to wait on the ladder.
     fn gap_left(&self, now: Instant) -> Duration {
-        let gap = self.gap();
+        let gap = Self::gap(self.step);
         self.last_heavy.map_or(Duration::ZERO, |last| gap.saturating_sub(now.saturating_duration_since(last)))
     }
 
@@ -172,7 +176,9 @@ impl Governor {
             return Pace { level: 3, hold: until - now };
         }
         self.cool(now);
-        Pace { level: self.rung(), hold: self.gap_left(now) }
+        let hold = self.gap_left(now);
+        let level = if hold.is_zero() { self.rung() } else { self.rung().max(self.step) };
+        Pace { level, hold }
     }
 
     /// Decides whether a change may go ahead right now.
@@ -230,18 +236,26 @@ impl Governor {
         self.last.retain(|(i, _)| *i != id);
         self.last.push((id, now));
 
-        self.heat += if heavy { l.weight() * f64::from(1 + self.rung()) } else { SLIDER_HEAT };
+        // Pushing: slowed, and back again the moment the wait ran out.
+        let gap = Self::gap(self.step);
+        let pushing = heavy && self.step > 0 && self.last_heavy.map_or(false, |last| now.saturating_duration_since(last) < gap + t.eager());
+        self.heat += match (heavy, pushing) {
+            (false, _) => SLIDER_HEAT,
+            (true, false) => l.weight(),
+            // More for each step, and what drained during the wait is put back.
+            (true, true) => l.weight() * f64::from(1 + self.step) + gap.as_secs_f64() * t.cooling_per_second(),
+        };
         if heavy {
             self.last_heavy = Some(now);
+            self.step = self.rung();
         }
         if self.heat >= t.hold_at() {
             let until = now + t.hold();
             self.held_until = Some(until);
             // Still watchful when the hold ends, and the hold itself drains nothing.
             self.heat = t.warm_at();
+            self.step = 0;
             self.cooled = until;
-        } else if heavy {
-            self.cooled = now + self.gap();
         }
         Ok(())
     }
@@ -1016,10 +1030,34 @@ mod tests {
             let [slowed, slower, held] = hammer(&mut Person::new(), targets, kind);
             println!("{name}: slowed after {slowed:.1?}, slower after {slower:.1?}, held after {held:.1?}");
             assert!(slowed >= Duration::from_secs(2), "{name}: slowed too eagerly, after {slowed:?}");
-            assert!(slowed <= Duration::from_secs(15), "{name}: not slowed until {slowed:?}");
+            assert!(slowed <= Duration::from_secs(30), "{name}: not slowed until {slowed:?}");
             assert!(slower > slowed && held > slower, "{name}: the ladder must be climbed in order");
             assert!(held >= Duration::from_secs(8), "{name}: held after only {held:?}");
-            assert!(held <= Duration::from_secs(35), "{name}: not held until {held:?}");
+            assert!(held <= Duration::from_secs(50), "{name}: not held until {held:?}");
+        }
+    }
+
+    #[test]
+    fn unhurried_use_is_never_slowed_however_long_it_goes_on() {
+        for (who, pause, id, kind) in [("a switch every 1.2 s", 1200, "s0", SWITCH), ("a preset every 1.5 s", 1500, "preset", PRESET), ("a headset setting every 2 s", 2000, "sidetone", HEADSET)] {
+            let mut p = Person::new();
+            for _ in 0..600 {
+                p.press(pause, id, kind);
+            }
+            p.never_slowed(who);
+        }
+    }
+
+    #[test]
+    fn someone_slowed_who_then_takes_it_easy_is_let_off() {
+        for (id, kind) in [("s0", SWITCH), ("preset", PRESET), ("sidetone", HEADSET)] {
+            let mut p = Person::new();
+            while p.press(150, id, kind) == 0 {}
+            for n in 0..60 {
+                let level = p.press(2500, id, kind);
+                assert!(level <= 1, "{id}: still climbing at an easy pace, level {level} after {n}");
+            }
+            assert_eq!(p.g.pace_at(p.now()).level, 0, "{id}: never let off");
         }
     }
 

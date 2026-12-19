@@ -9,6 +9,9 @@
  * Someone who keeps on changing things is slowed down by Canal, which says so in its answers. The
  * app then locks what Canal would refuse, and a change it did refuse stays where it was put and
  * is sent when its time comes.
+ *
+ * Canal or the headset can vanish at any moment. Anything that could have made what is shown
+ * untrue marks it stale, and it is all read again as soon as that is possible.
  */
 
 import { NotPaired, type Battery, type CanalClient, type Control, type Pace, type Value } from "./canal";
@@ -18,6 +21,8 @@ export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq" 
 const UNREACHABLE = "Could not reach Canal.";
 /** How often a switch or preset is offered again before giving up on it. */
 const TRIES = 5;
+/** Coming back to the page after this long, the settings are read again: they may have moved. */
+const AWAY_MS = 30_000;
 
 export class Headset {
   controls = $state.raw<Control[]>([]);
@@ -47,6 +52,9 @@ export class Headset {
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   #readAgain = false;
   #closed = false;
+  #checking = false;
+  #stale = false;
+  #readAt = 0;
 
   constructor(bridge: Bridge, lost: (error: NotPaired) => void) {
     this.#bridge = bridge;
@@ -63,26 +71,45 @@ export class Headset {
    * two misses in a row to say otherwise, so one bad reading does not blank the screen.
    */
   async check(): Promise<void> {
-    if (this.reading || this.#closed) return;
+    if (await this.#look()) {
+      if (this.#stale && this.present) await this.refresh().catch(() => {});
+    }
+  }
+
+  /** For when the page comes back into view. */
+  async wake(): Promise<void> {
+    if (Date.now() - this.#readAt > AWAY_MS) this.#stale = true;
+    await this.check();
+  }
+
+  /** Asks for the battery. True if Canal answered and the headset is there. */
+  async #look(): Promise<boolean> {
+    if (this.reading || this.#checking || this.#closed) return false;
+    this.#checking = true;
     let battery: Battery;
     try {
       battery = await this.#bridge.battery();
     } catch (error) {
       if (error instanceof NotPaired) this.#lost(error);
-      else if (++this.#unanswered >= 2) this.reachable = false;
-      return;
+      else if (++this.#unanswered >= 2) {
+        this.reachable = false;
+        this.#stale = true;
+      }
+      return false;
+    } finally {
+      this.#checking = false;
     }
-    if (this.#closed) return;
+    if (this.#closed) return false;
     this.#unanswered = 0;
     this.reachable = true;
 
     const heard = "connected" in battery && battery.connected;
-    if (!heard && this.present && ++this.#unheard < 2) return;
-    const back = heard && this.present === false;
-    if (heard) this.#unheard = 0;
-    this.battery = battery;
+    if (!heard && this.present && ++this.#unheard < 2) return false;
     // It may have been switched off for a while: what was read before may no longer hold.
-    if (back) await this.refresh().catch(() => {});
+    if (!heard) this.#stale = true;
+    else this.#unheard = 0;
+    this.battery = battery;
+    return heard;
   }
 
   /** Reads everything. Also fetches the control list, if that has not worked yet. */
@@ -93,7 +120,10 @@ export class Headset {
     }
     this.reading = true;
     try {
-      if (this.controls.length === 0) this.controls = await this.#bridge.controls();
+      // The lists of choices come from the sound engine, which may not have been there before.
+      if (this.controls.length === 0 || this.controls.some((c) => c.kind === "choice" && !c.choices?.length)) {
+        this.controls = await this.#bridge.controls();
+      }
       do {
         this.#readAgain = false;
         const before = new Map(this.#edits);
@@ -111,6 +141,11 @@ export class Headset {
           this.errors[id] = state.errors[id] ?? "";
         }
       } while (this.#readAgain);
+      this.#stale = false;
+      this.#readAt = Date.now();
+    } catch (error) {
+      this.#stale = true;
+      throw error;
     } finally {
       this.reading = false;
     }
@@ -242,8 +277,12 @@ export class Headset {
   }
 
   #report(id: string, error: unknown): void {
-    if (error instanceof NotPaired) this.#lost(error);
-    else this.errors[id] = UNREACHABLE;
+    if (error instanceof NotPaired) return this.#lost(error);
+    this.errors[id] = UNREACHABLE;
+    // Ask again at once, so a Canal that has gone is noticed now and not at the next check.
+    this.#unanswered++;
+    this.#stale = true;
+    void this.#look();
   }
 
   #revert(id: string): void {

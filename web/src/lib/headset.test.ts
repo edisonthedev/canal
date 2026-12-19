@@ -295,6 +295,60 @@ describe("losing Canal", () => {
     expect(lost).toHaveBeenCalledOnce();
   });
 
+  it("notices at once when a change cannot be delivered", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockRejectedValue(new TypeError("failed to fetch"));
+    bridge.battery.mockRejectedValue(new TypeError("failed to fetch"));
+    headset.change(toggle, true);
+    await settle(0);
+    expect(headset.reachable).toBe(false);
+  });
+
+  it("keeps the screen if only the change was lost", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockRejectedValueOnce(new TypeError("failed to fetch"));
+    headset.change(toggle, true);
+    await settle(0);
+    expect(headset.reachable).toBe(true);
+    await headset.check();
+    expect(bridge.state).toHaveBeenCalledTimes(2);
+    expect(headset.errors.spatial).toBe("");
+  });
+
+  it("reads everything once Canal answers after a first reading that failed", async () => {
+    const { bridge } = canal();
+    bridge.state.mockRejectedValueOnce(new TypeError("failed to fetch"));
+    const headset = new Headset(bridge, vi.fn());
+    await expect(headset.refresh()).rejects.toThrow();
+    await headset.check();
+    expect(headset.values.volume).toBe(50);
+  });
+
+  it("asks for the lists of choices again if they came back empty", async () => {
+    const { bridge } = canal();
+    bridge.controls.mockResolvedValueOnce([toggle, { ...preset, choices: [] }]);
+    const headset = new Headset(bridge, vi.fn());
+    await headset.refresh();
+    await headset.refresh();
+    expect(headset.controls.find((c) => c.id === "preset")?.choices).toEqual(["Flat", "Music"]);
+  });
+
+  it("reads again on return to the page, but not after a glance away", async () => {
+    const { bridge, headset } = await connected();
+    await settle(5_000);
+    await headset.wake();
+    expect(bridge.state).toHaveBeenCalledTimes(1);
+    await settle(60_000);
+    await headset.wake();
+    expect(bridge.state).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not ask twice at once", async () => {
+    const { bridge, headset } = await connected();
+    await Promise.all([headset.check(), headset.check()]);
+    expect(bridge.battery).toHaveBeenCalledTimes(1);
+  });
+
   it("sends nothing more once closed", async () => {
     const { sent, headset } = await connected();
     headset.change(slider, 60);

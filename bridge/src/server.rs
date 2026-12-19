@@ -190,7 +190,11 @@ pub fn serve(port: u16, allowed_origin: Option<String>) -> Result<(), String> {
     let ctx = Arc::new(Ctx { token, port, tx, pairing: Mutex::new(Pairing::new(allowed_origin)) });
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+        let Ok(stream) = stream else {
+            // Usually a shortage of sockets or memory, which trying again at once only worsens.
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
         if live.load(Ordering::SeqCst) >= MAX_CONNECTIONS || !stream.peer_addr().map_or(false, |a| a.ip().is_loopback()) {
             continue; // dropped
         }
@@ -254,6 +258,10 @@ fn read_request(s: &mut TcpStream) -> Result<Request, u16> {
     let mut chunk = [0u8; 1024];
     let end = loop {
         if let Some(p) = find(&buf, b"\r\n\r\n") {
+            // The end can arrive in the same read that goes over the limit.
+            if p + 4 > MAX_HEADER {
+                return Err(413);
+            }
             break p + 4;
         }
         if buf.len() > MAX_HEADER {

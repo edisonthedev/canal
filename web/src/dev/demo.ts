@@ -80,29 +80,35 @@ const values: Record<string, Value> = {
 
 /** A rough copy of Canal's ladder (bridge/src/controls.rs), only to show how it looks. */
 function ladder() {
+  const GAPS = [0, 1200, 2000];
+  const rung = (heat: number) => (heat >= 18 ? 2 : heat >= 12 ? 1 : 0);
   let heat = 0;
   let then = 0;
+  let last = -Infinity;
+  let step = 0;
   let heldUntil = 0;
-  let next = 0;
   return (heavy: boolean) => {
     const now = performance.now();
-    if (now < heldUntil || (heavy && now < next)) {
-      const wait = Math.ceil((now < heldUntil ? heldUntil : next) - now);
-      return { refused: wait, pace: { level: now < heldUntil ? 3 : 1, hold_ms: wait } };
+    const gap = GAPS[step]!;
+    if (now < heldUntil || (heavy && now - last < gap)) {
+      const wait = Math.ceil(now < heldUntil ? heldUntil - now : gap - (now - last));
+      return { refused: wait, pace: { level: now < heldUntil ? 3 : step, hold_ms: wait } };
     }
     heat = Math.max(0, heat - Math.max(0, now - then) / 1000);
     then = now;
-    const rung = heat >= 18 ? 2 : heat >= 12 ? 1 : 0;
-    heat += heavy ? 1 + rung : 0.1;
+    const pushing = heavy && step > 0 && now - last < gap + 600;
+    heat += !heavy ? 0.1 : pushing ? 1 + step + gap / 1000 : 1;
     if (heat >= 28) {
       heldUntil = then = now + 8000;
       heat = 12;
+      step = 0;
       return { pace: { level: 3, hold_ms: 8000 } };
     }
-    const level = heat >= 18 ? 2 : heat >= 12 ? 1 : 0;
-    const gap = [0, 1200, 2000][level]!;
-    if (heavy) then = next = now + gap;
-    return { pace: heavy && level ? { level, hold_ms: gap } : undefined };
+    if (heavy) {
+      last = now;
+      step = rung(heat);
+    }
+    return { pace: heavy && step ? { level: step, hold_ms: GAPS[step]! } : undefined };
   };
 }
 

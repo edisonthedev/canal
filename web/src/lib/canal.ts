@@ -61,9 +61,10 @@ export async function isReachable(fetcher: Fetcher = browserFetch, base = CANAL)
  * Opens Canal's pairing window and resolves with the token once the user clicks Allow.
  *
  * Must be called directly from a click, or the browser blocks the window. Messages are only
- * believed when they come from Canal's origin and from the window opened here.
+ * believed when they come from Canal's origin and from the window opened here. `cancel` lets the
+ * page give up, for a window that has been lost behind others.
  */
-export function pair(host: PairHost, reachable: () => Promise<boolean>, base = CANAL): Promise<string> {
+export function pair(host: PairHost, reachable: () => Promise<boolean>, base = CANAL, cancel?: AbortSignal): Promise<string> {
   const url = `${base}/pair?origin=${encodeURIComponent(host.location.origin)}`;
   const popup = host.open(url, "canal-pair", "popup,width=420,height=460");
   if (!popup) return Promise.reject(new PairingError("blocked"));
@@ -80,6 +81,10 @@ export function pair(host: PairHost, reachable: () => Promise<boolean>, base = C
       settle();
     };
     const fail = (reason: PairingFailure) => finish(() => reject(new PairingError(reason)));
+    cancel?.addEventListener("abort", () => {
+      popup.close();
+      fail("cancelled");
+    });
 
     const onMessage = (event: PairMessage) => {
       if (event.origin !== base || event.source !== popup) return;
@@ -166,6 +171,9 @@ export class CanalClient {
       init.body = JSON.stringify(body);
       headers["Content-Type"] = "application/json";
     }
+    // A Canal that accepts the connection and then says nothing must not leave the app waiting for
+    // good. It gives up on a device itself after 20 s; a battery look is quick.
+    init.signal = AbortSignal.timeout(path === "/api/battery" ? 12_000 : 25_000);
     const response = await this.#fetch(this.#base + path, init);
     if (response.status === 401) throw new NotPaired();
     return response.json();
