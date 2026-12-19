@@ -1,0 +1,5 @@
+# Release binaries are built with the MSVC toolchain. The C runtime is linked in, so an installed
+# Canal needs no Visual C++ redistributable, and control flow guard comes free of charge.
+# Setting RUSTFLAGS overrides these, which the test builds in CI do.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard"]

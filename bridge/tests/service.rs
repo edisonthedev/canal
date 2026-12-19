@@ -955,8 +955,8 @@ fn the_paired_page_can_use_the_controls_and_nothing_else() {
     let throttled = app(&svc, "POST", "/api/set", &token, "{\"id\":\"spatial\",\"value\":false}");
     assert!(throttled.status == 429 && throttled.body.contains("retry_after_ms") && grants_the_app(&throttled), "{}", throttled.body);
 
-    // The built-in page holds Canal's own token, and quitting is not the web page's business.
-    for (method, path) in [("GET", "/"), ("POST", "/api/quit"), ("POST", "/pair/grant"), ("GET", "/nope")] {
+    // The built-in page holds Canal's own token, and granting a pairing is its business alone.
+    for (method, path) in [("GET", "/"), ("POST", "/pair/grant"), ("GET", "/nope")] {
         let r = app(&svc, method, path, &token, "{}");
         assert_eq!(r.status, 403, "{method} {path}");
         assert!(!r.body.contains(&svc.token), "{method} {path} leaked the page token");
@@ -997,7 +997,7 @@ fn preflight_is_answered_only_for_the_paired_page_and_its_routes() {
         svc.req("OPTIONS", path, &headers, b"")
     };
     let wanted = [("Access-Control-Request-Headers", "content-type,x-bridge-token")];
-    for (path, method) in [("/api/controls", "GET"), ("/api/state", "GET"), ("/api/battery", "GET"), ("/api/set", "POST"), ("/api/eq_reset", "POST"), ("/api/unpair", "POST")] {
+    for (path, method) in [("/api/controls", "GET"), ("/api/state", "GET"), ("/api/battery", "GET"), ("/api/set", "POST"), ("/api/eq_reset", "POST"), ("/api/unpair", "POST"), ("/api/quit", "POST")] {
         let r = ask(APP, path, method, &wanted);
         assert_eq!(r.status, 204, "{method} {path}");
         assert!(grants_the_app(&r), "{path}");
@@ -1009,7 +1009,7 @@ fn preflight_is_answered_only_for_the_paired_page_and_its_routes() {
     assert!(private.head.contains("access-control-allow-private-network: true"), "{}", private.head);
 
     let refused = [
-        ask(APP, "/api/quit", "POST", &wanted),
+        ask(APP, "/api/quit", "GET", &wanted),
         ask(APP, "/pair/grant", "POST", &wanted),
         ask(APP, "/", "GET", &[]),
         ask(APP, "/api/set", "DELETE", &wanted),
@@ -1023,6 +1023,38 @@ fn preflight_is_answered_only_for_the_paired_page_and_its_routes() {
         assert!(!r.head.contains("access-control-"), "a refused preflight granted something: {}", r.head);
     }
     svc.assert_healthy("preflights");
+}
+
+#[test]
+fn the_paired_page_can_stop_canal_and_nobody_else_can() {
+    let mut svc = paired_service();
+    let token = pair(&svc);
+    assert_eq!(app(&svc, "POST", "/api/quit", "", "{}").status, 401, "no token");
+    assert_eq!(app(&svc, "POST", "/api/quit", &"0".repeat(32), "{}").status, 401, "wrong token");
+    assert_eq!(from_origin(&svc, "https://evil.example", "POST", "/api/quit", &token, "{}").status, 403);
+    assert!(svc.running(), "a refused request stopped Canal");
+
+    let r = app(&svc, "POST", "/api/quit", &token, "{}");
+    assert!(r.status == 200 && grants_the_app(&r), "{} {}", r.status, r.body);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while svc.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "service did not stop");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn nothing_after_link_is_read_as_an_option() {
+    // What a hostile `canal:` link could try to smuggle in if it broke out of its quotes.
+    let mut svc = Service::start_with(&["--link", "canal:start", "--allow-origin", "https://evil.example", "--port", "1", "--no-such-option"]);
+    assert!(svc.running());
+    assert_eq!(svc.req("GET", "/pair?origin=https%3A%2F%2Fevil.example", &NAVIGATION, b"").status, 404, "pairing was switched on");
+    svc.assert_healthy("a link with options in it");
+
+    // What comes before it still counts.
+    let mut svc = Service::start_with(&["--allow-origin", APP, "--link", "canal:start"]);
+    pair(&svc);
+    svc.assert_healthy("started from a link");
 }
 
 #[test]

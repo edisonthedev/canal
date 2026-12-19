@@ -16,6 +16,7 @@ network requests or run commands, and Windows is told not to let the process sta
 | A website you visit tries to call the bridge | Only `127.0.0.1` is listened on. Every request must carry the right `Host`, any `Origin` must be Canal's own (or the one site you named with `--allow-origin`), other cross-site fetches are refused, and POSTs must be JSON, which makes a browser ask permission first. Canal grants that permission to nobody else. |
 | DNS rebinding (a site points its name at 127.0.0.1) | The `Host` header must be exactly `127.0.0.1:port` or `localhost:port`. |
 | Another program poses as the bridge on the same port | The port is bound exclusively, so a second listener is refused. |
+| A website starts Canal through a `canal:` link | The browser asks you first. Canal reads nothing from the link, so it can only start as installed, and starting it changes no setting. |
 | A tool on your network reaches it | It listens on loopback only, and connections from other addresses are dropped. |
 | A malformed or oversized request | Headers are capped at 8 KB and bodies at 4 KB, sockets time out after 3 seconds, and at most 8 connections are handled at once. |
 | A bad value reaches the hardware | Every value is range-checked, names must come from the engine's own list, and EQ values are limited to plus or minus 12 dB. |
@@ -86,7 +87,8 @@ sequenceDiagram
   Allow, and the token is never addressed to it. The window cannot be framed, so nothing can be
   laid over the button.
 - The app token is separate from the built-in page's token. It works only with the allowed
-  `Origin`, only on the control routes, and not for quitting Canal or reading its own page.
+  `Origin`, only on the control routes and to stop Canal, and not for reading Canal's own page or
+  granting a pairing.
 - Pairing again replaces the token. The app can also end it (`POST /api/unpair`), and it is gone
   when Canal exits. Canal writes nothing to disk.
 - The web app keeps the token in the tab's session storage, so reloading the page stays
@@ -104,7 +106,26 @@ Know what you are trusting:
   you trust, or give the app its own domain.
 - **The page you allow is trusted with these settings.** If it is compromised (a bad dependency,
   a stolen account), it can change them for as long as it stays paired. It can do nothing beyond
-  the control table.
+  the control table, except close Canal.
+
+## The installer
+
+It installs for one user and asks for no administrator rights. It puts `canal.exe` in
+`%LOCALAPPDATA%\Programs\Canal`, adds two Start menu entries, registers `canal:` links for your
+account and, unless you clear the box, adds one value under your account's `Run` key so Canal
+starts at sign-in. Removing it takes all of that away. It contains no vendor files and downloads
+nothing.
+
+A link is written by whoever made the page it is on, so Canal is registered as
+`canal.exe --allow-origin <site> --link "<the link>"` and stops reading its command line at
+`--link`. Nothing in a link can become an option, however it is quoted.
+
+The installed Canal is started with `--allow-origin https://edisonthedev.github.io`. An origin is
+a host, not a path, so this covers every page published on that GitHub account, not only the app.
+Pairing still needs your click in Canal's window.
+
+Releases are built by GitHub Actions from a tagged commit, with checksums and a build
+attestation. They are not code signed yet.
 
 ## What was checked
 
@@ -116,7 +137,9 @@ Know what you are trusting:
 - Pairing, against the real program: it does not exist without the option; the window opens only
   by navigation and only for the named site; a ticket works once and only from the window;
   look-alike origins, swapped tokens and unlisted routes are refused; a new pairing or an unpair
-  ends the old token.
+  ends the old token; only a paired page holding the token can stop Canal.
+- Options placed after `--link` are ignored, and on a clean machine a `canal:` link starts the
+  installed Canal.
 - Raw hostile requests against the running program: forged `Host` and `Origin` headers, guessed
   and reused tokens and tickets, smuggling and oversized framing, broken JSON, about a thousand
   randomly damaged requests and held-open connections. It stayed up with flat memory.

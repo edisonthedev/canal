@@ -140,6 +140,13 @@ describe("requests", () => {
     });
   });
 
+  it("asks Canal to close, and says so if it would not", async () => {
+    const fetcher = answer(200, { ok: true });
+    await new CanalClient(TOKEN, fetcher).stop();
+    expect(fetcher).toHaveBeenCalledWith(`${CANAL}/api/quit`, expect.objectContaining({ method: "POST", body: "{}" }));
+    await expect(new CanalClient(TOKEN, answer(403, { ok: false, error: "not available to this page" })).stop()).rejects.toThrow("did not stop");
+  });
+
   it("reports a refused token as no longer paired", async () => {
     await expect(new CanalClient(TOKEN, answer(401, {})).battery()).rejects.toBeInstanceOf(NotPaired);
   });

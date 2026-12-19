@@ -211,6 +211,22 @@ keep these names, which `src/scene/model.test.ts` verifies:
 
 Its nodes may only be moved, not turned or scaled, which the trim relies on. It faces +z with y up, is about 2.2 units tall, and the wearer's left (the mic) is +x.
 
+## Releasing
+
+1. Set the version in `bridge/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and merge to
+   `main`.
+2. Tag that commit `v<version>` and push the tag.
+3. The release workflow tests and builds Canal, installs and removes the installer on a clean
+   machine, and drafts a release. Read the draft, then publish it.
+
+Releases are built with the MSVC toolchain, so the installer is made and tested in CI. To build one
+locally you need [Inno Setup](https://jrsoftware.org/isinfo.php):
+`ISCC /DVersion=0.9.0 /DExe=<path to canal.exe> installer\canal.iss`.
+`scripts/test-installer.ps1` installs and removes it for real, so it only runs in CI.
+
+The icon, `bridge/assets/canal.ico`, is the mark in `web/public/favicon.svg` drawn at eight sizes,
+with heavier strokes for the small ones.
+
 ## Branches and commits
 
 `main` always builds and passes its tests. Work happens on a topic branch and is merged with a

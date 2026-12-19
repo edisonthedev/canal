@@ -26,9 +26,9 @@ use std::{thread, time::Duration, time::Instant};
 
 const INDEX: &str = include_str!("index.html");
 const PAIR_PAGE: &str = include_str!("pair.html");
-/// What a paired page may call. Everything else (the page itself, quitting the bridge, pairing)
-/// is for Canal's own page only.
-const APP_ROUTES: [&str; 6] = ["/api/controls", "/api/state", "/api/battery", "/api/set", "/api/eq_reset", "/api/unpair"];
+/// What a paired page may call. Everything else (the page itself, granting a pairing) is for
+/// Canal's own page only.
+const APP_ROUTES: [&str; 7] = ["/api/controls", "/api/state", "/api/battery", "/api/set", "/api/eq_reset", "/api/unpair", "/api/quit"];
 const MAX_HEADER: usize = 8 * 1024;
 const MAX_BODY: usize = 4 * 1024;
 const MAX_CONNECTIONS: usize = 8;
@@ -496,7 +496,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) {
 fn preflight(s: &mut TcpStream, req: &Request, cors: &str) {
     let route = req.path.as_str();
     let reads = matches!(route, "/api/controls" | "/api/state" | "/api/battery");
-    let writes = matches!(route, "/api/set" | "/api/eq_reset" | "/api/unpair");
+    let writes = matches!(route, "/api/set" | "/api/eq_reset" | "/api/unpair" | "/api/quit");
     let method_ok = match req.header("access-control-request-method") {
         Some("GET") => reads,
         Some("POST") => writes,

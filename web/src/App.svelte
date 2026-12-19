@@ -14,13 +14,15 @@
   import type { Part } from "./scene/motion";
   import { forgetToken, rememberToken, savedToken } from "./lib/remember";
 
-  type Session = Bridge & { unpair(): Promise<void> };
+  type Session = Bridge & { unpair(): Promise<void>; stop(): Promise<void> };
+
+  const INSTALL = "https://github.com/edisonthedev/canal#install";
 
   const WHY: Record<PairingFailure, string> = {
     blocked: "Your browser blocked the pairing window. Allow pop-ups for this site and try again.",
     cancelled: "You cancelled. Nothing was shared.",
     closed: "The pairing window was closed before you allowed it.",
-    unreachable: `Canal did not answer. Check that it is running, started with --allow-origin ${location.origin}, and that your browser may reach your local network.`,
+    unreachable: "Canal did not answer. Check that it is installed and running, and that your browser may reach your local network.",
   };
 
   let client: Session | null = null;
@@ -178,6 +180,18 @@
       await leaving?.unpair().catch(() => {});
     });
 
+  const stop = () =>
+    run(async () => {
+      await client?.stop();
+      forget();
+      message = "Canal is stopped.";
+    });
+
+  /** The link itself does the starting; the browser asks first. */
+  function starting() {
+    message = headset ? "If your browser asks, choose to open Canal." : "If your browser asks, choose to open Canal, then press Connect.";
+  }
+
   const toggle = (part: Part) => (open = open === part ? null : part);
 
   let panel = $state<HTMLElement>();
@@ -193,7 +207,8 @@
   }
 
   function keys(event: KeyboardEvent) {
-    if (event.key === "Escape" && !event.defaultPrevented && open) void close();
+    // Escape closes the menu first, if it is up.
+    if (event.key === "Escape" && !event.defaultPrevented && open && !document.querySelector(".leave:popover-open")) void close();
   }
 </script>
 
@@ -224,9 +239,19 @@
         <button type="button" class="icon" class:spinning={headset.reading} onclick={refresh} disabled={busy || headset.reading} aria-label="Read the headset again" title="Refresh">
           <Icon name="refresh" />
         </button>
-        <button type="button" class="icon" onclick={disconnect} aria-label="Disconnect" title="Disconnect">
+        <button type="button" class="icon" popovertarget="leave" aria-label="Disconnect or stop Canal" title="Disconnect or stop">
           <Icon name="exit" />
         </button>
+        <div id="leave" class="leave" popover="auto">
+          <button type="button" popovertarget="leave" popovertargetaction="hide" onclick={disconnect} disabled={busy}>
+            <Icon name="exit" />
+            <span>Disconnect<small>Canal keeps running</small></span>
+          </button>
+          <button type="button" popovertarget="leave" popovertargetaction="hide" onclick={stop} disabled={busy}>
+            <Icon name="power" />
+            <span>Stop Canal<small>Closes it on this computer</small></span>
+          </button>
+        </div>
       </div>
     {/if}
   </header>
@@ -240,7 +265,8 @@
           {#if pairing}
             <button type="button" class="link" onclick={() => pairing?.abort()}>Cancel</button>
           {:else}
-            <p>Needs Canal running on this computer</p>
+            <p>Needs <a href={INSTALL}>Canal</a> running on this computer</p>
+            {#if !busy}<a class="link start" href="canal:start" onclick={starting}>Start Canal</a>{/if}
           {/if}
         {:else if screen === "off"}
           <p role="status">{receiverMissing ? "Receiver not found" : "Headset is off"}</p>
@@ -248,6 +274,7 @@
         {:else if screen === "unreachable"}
           <p role="status">Canal is not answering</p>
           <p>Waiting for it to come back</p>
+          <a class="link start" href="canal:start" onclick={starting}>Start Canal</a>
         {/if}
       </div>
     </section>
@@ -415,6 +442,12 @@
     grid-template-rows: 1fr auto 1fr;
     justify-items: center;
     text-align: center;
+    /* It covers the whole page, and the buttons in the header are underneath. */
+    pointer-events: none;
+  }
+
+  .below > * {
+    pointer-events: auto;
   }
 
   .below {
@@ -430,6 +463,15 @@
     margin: 0;
     font-size: 0.85rem;
     color: var(--dim);
+  }
+
+  .below a {
+    color: inherit;
+    text-underline-offset: 0.2em;
+  }
+
+  .below a:hover {
+    color: var(--text);
   }
 
   .power {
@@ -482,6 +524,72 @@
     font-size: 0.85rem;
     color: var(--dim);
     border: 0;
+  }
+
+  .below a.start {
+    color: var(--dim);
+    border-radius: 10px;
+    text-decoration: none;
+    transition: color 0.18s ease, background 0.18s ease;
+  }
+
+  .below a.start:hover {
+    color: var(--text);
+    background: rgb(255 255 255 / 5%);
+  }
+
+  .leave {
+    position: fixed;
+    inset: 3.8rem 1.6rem auto auto;
+    margin: 0;
+    padding: 0.3rem;
+    min-width: 15rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    box-shadow: 0 0.8rem 2.4rem rgb(0 0 0 / 45%);
+    opacity: 0;
+    translate: 0 -0.3rem;
+    transition:
+      opacity 0.16s ease,
+      translate 0.16s ease,
+      overlay 0.16s allow-discrete,
+      display 0.16s allow-discrete;
+  }
+
+  .leave:popover-open {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  @starting-style {
+    .leave:popover-open {
+      opacity: 0;
+      translate: 0 -0.3rem;
+    }
+  }
+
+  .leave button {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    text-align: left;
+    border: 0;
+  }
+
+  .leave small {
+    display: block;
+    font-size: 0.78rem;
+    color: var(--dim);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .leave {
+      transition: none;
+    }
   }
 
   .fault p {
@@ -690,6 +798,10 @@
       left: 0.6rem;
       bottom: 0;
       width: auto;
+    }
+
+    .leave {
+      inset: 3.6rem 1.1rem auto auto;
     }
 
     header {

@@ -13,20 +13,8 @@ permissions:
 
 jobs:
   bridge:
-    name: Bridge (Windows)
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: bridge
-    env:
-      RUSTFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install 1.100.1 --profile minimal
-      # The tests start canal with --no-device, so no headset or vendor files are needed.
-      - run: cargo +1.100.1 test --release --locked
+    name: Bridge
+    uses: ./.github/workflows/bridge.yml
 
   web:
     name: Web app

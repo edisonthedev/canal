@@ -8,7 +8,8 @@
 //! Start it with `canal` (optionally `--port N`, and `--tune name=value` to adjust a pacing
 //! limit within its safe range, see tuning.rs; `--allow-origin <origin>` to let one hosted web
 //! page pair with it, see pairing.rs). A second copy exits straight away because
-//! the port is taken. Stop it from the test page ("Quit bridge") or by ending the process.
+//! the port is taken. Stop it from the web app, the test page ("Quit bridge") or by ending the
+//! process. The installer registers `canal:` links to start it again.
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]
 
@@ -87,6 +88,9 @@ fn main() -> ExitCode {
     // --no-device     never open the headset or the THX engine (tests, UI development)
     // --tune name=value  adjust one pacing limit within its safe range (see tuning.rs); repeatable
     // --allow-origin O   let this one web page pair with the bridge (see pairing.rs); once only
+    // --link             nothing after this is read. A `canal:` link starts Canal as
+    //                    `canal.exe --allow-origin O --link "<the link>"`, and a link is written by
+    //                    whoever made the web page, so none of it may become an option.
     let mut port = DEFAULT_PORT;
     let mut allowed_origin: Option<String> = None;
     let mut tuning = tuning::Tuning::standard();
@@ -98,6 +102,7 @@ fn main() -> ExitCode {
                 _ => return ExitCode::from(2),
             },
             "--no-device" => gate::switch_off(),
+            "--link" => break,
             "--tune" => match args.next().map(|spec| tuning.apply(&spec)) {
                 Some(Ok(())) => {}
                 _ => return ExitCode::from(2),
