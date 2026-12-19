@@ -1,0 +1,16 @@
+Canal controls the Razer BlackShark V2 Pro (2020) from a web page.
+
+What it needs
+  Razer Synapse, installed, having set up your headset once. Canal uses the
+  THX library and audio drivers that Synapse put there for the sound and
+  microphone settings. Synapse does not need to be running. None of Razer's
+  files are included here.
+
+What it does
+  Runs quietly with no window and listens only on this computer
+  (127.0.0.1). The one web page it will talk to is
+  https://edisonthedev.github.io, and only after you click Allow.
+
+To remove it, use Settings, Apps, Installed apps.
+
+Canal is not affiliated with or endorsed by Razer or THX.

@@ -4,6 +4,7 @@
 # Build output
 target/
 /web/dist/
+/dist/
 
 # Web packages, and pnpm's store and cache kept inside the project so it stays removable
 node_modules/
