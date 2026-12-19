@@ -146,14 +146,23 @@ The headset is drawn only while there is one to control. Otherwise a red power s
 not connected, switched off, or Canal not answering. The app looks every 10 seconds while the
 headset is on and every 4 while waiting for it, and not at all while the page is hidden.
 
-The headset in the picture is `src/assets/headset.glb`, an original model with no logos or
-textures. The Sound menu keeps the right ear cup solid and the Microphone menu keeps the mic; the rest
-of the headset turns to outlines. Each feature has an effect that shows only while its menu is
-open. The picture is
-drawn only while something is moving, and the effects come to rest a few seconds after the page
-was last touched.
+The headset in the picture is an original model with no logos or textures. The Sound menu keeps
+the right ear cup solid and the Microphone menu keeps the mic; the rest of the headset turns to
+outlines. Each feature has an effect that shows only while its menu is open. The picture is drawn
+only while something is moving, and the effects come to rest a few seconds after the page was last
+touched.
 
-A replacement model has to be a plain glTF binary (the content security policy rules out the
+The whole model is `web/model/headset.full.glb`. The site ships `src/assets/headset.glb`, the same
+model without the triangles that no camera in the app can show, since the headset cannot be turned
+by hand. After changing the model or the camera views, rewrite it with:
+
+```sh
+pnpm run trim
+```
+
+`scripts/trim-model.test.mjs` fails if the two no longer draw the same from the app's views.
+
+A replacement for the full model has to be a plain glTF binary (the content security policy rules out the
 Draco, meshopt and KTX2 decoders), stay under the size budget that `pnpm run size` checks, and
 keep these names, which `src/scene/model.test.ts` verifies:
 
@@ -164,7 +173,7 @@ keep these names, which `src/scene/model.test.ts` verifies:
 | material `light_cup` | the ring on each cup, red when the sound is muted |
 | material `light_mic` | the mic collar, red when the mic is muted |
 
-It faces +z with y up, is about 2.2 units tall, and the wearer's left (the mic) is +x.
+Its nodes may only be moved, not turned or scaled, which the trim relies on. It faces +z with y up, is about 2.2 units tall, and the wearer's left (the mic) is +x.
 
 ## Branches and commits
 

@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "size": "node scripts/check-size.mjs",
+    "trim": "node scripts/trim-model.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
