@@ -11,6 +11,11 @@ What it does
   (127.0.0.1). The one web page it will talk to is
   https://edisonthedev.github.io, and only after you click Allow.
 
-To remove it, use Settings, Apps, Installed apps.
+What it changes
+  It can start when you sign in (you choose on the next page), adds Start
+  menu entries, and registers canal: links so that the web app can start it
+  again. Your browser asks you before opening one.
+
+To remove it and all of that, use Settings, Apps, Installed apps.
 
 Canal is not affiliated with or endorsed by Razer or THX.

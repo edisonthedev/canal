@@ -91,7 +91,7 @@ fn main() {
         .collect();
     let strings = [
         string("CompanyName", "edisonthedev"),
-        string("FileDescription", "Canal headset bridge"),
+        string("FileDescription", "Canal Headset Bridge"),
         string("FileVersion", &version),
         string("InternalName", "canal"),
         string("OriginalFilename", "canal.exe"),

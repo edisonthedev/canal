@@ -23,6 +23,8 @@ AppPublisherURL={#Repo}
 AppSupportURL={#Repo}/issues
 AppUpdatesURL={#Repo}/releases
 VersionInfoVersion={#Version}
+VersionInfoProductName=Canal
+VersionInfoProductTextVersion={#Version}
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Canal
 DisableDirPage=yes
@@ -54,14 +56,26 @@ Source: "{#Exe}"; DestDir: "{app}"; DestName: "canal.exe"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 
+[InstallDelete]
+; An earlier name for the entry below.
+Type: files; Name: "{autoprograms}\Start Canal.lnk"
+
 [Icons]
+; "Canal" is the web app. The other starts the program, and Windows also takes the name shown in
+; Task Manager from the entry that points at it.
 Name: "{autoprograms}\Canal"; Filename: "{#WebApp}"; IconFilename: "{app}\canal.exe"
-Name: "{autoprograms}\Start Canal"; Filename: "{app}\canal.exe"; Parameters: "--allow-origin {#Origin}"
+Name: "{autoprograms}\Canal Headset Bridge"; Filename: "{app}\canal.exe"; Parameters: "--allow-origin {#Origin}"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Canal"; ValueData: """{app}\canal.exe"" --allow-origin {#Origin}"; Flags: uninsdeletevalue; Tasks: startup
 ; Installing again with the box cleared takes the old entry away.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Canal"; Flags: deletevalue; Tasks: not startup
+; canal: links let the web app start a Canal that is not running. Canal reads nothing after --link,
+; so whatever a page puts in the link cannot become an option.
+Root: HKCU; Subkey: "Software\Classes\canal"; ValueType: string; ValueData: "URL:Canal"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\canal"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\canal\DefaultIcon"; ValueType: string; ValueData: "{app}\canal.exe,0"
+Root: HKCU; Subkey: "Software\Classes\canal\shell\open\command"; ValueType: string; ValueData: """{app}\canal.exe"" --allow-origin {#Origin} --link ""%1"""
 
 [Run]
 Filename: "{app}\canal.exe"; Parameters: "--allow-origin {#Origin}"; Flags: nowait runasoriginaluser

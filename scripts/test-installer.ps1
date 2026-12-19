@@ -11,6 +11,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\Canal'
 $exe = Join-Path $dir 'canal.exe'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $programs = Join-Path ([Environment]::GetFolderPath('Programs')) ''
+$linkKey = 'HKCU:\Software\Classes\canal'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{62A84D16-9AFD-486B-B355-9B051657485E}_is1'
 $origin = 'https://edisonthedev.github.io'
 $api = 'http://127.0.0.1:47821'
@@ -50,11 +51,13 @@ function Get-RunValue { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue)
 Invoke-Quietly $Setup
 Assert (Test-Path $exe) 'canal.exe is in the user''s Programs folder'
 $info = (Get-Item $exe).VersionInfo
-Assert ($info.FileDescription -eq 'Canal headset bridge' -and $info.ProductVersion -eq $Version) "it says it is version $Version"
+Assert ($info.FileDescription -eq 'Canal Headset Bridge' -and $info.ProductVersion -eq $Version) "it says it is version $Version"
 $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($exe))
 Assert ($text -notmatch 'VCRUNTIME|api-ms-win-crt') 'it needs no Visual C++ runtime'
 Assert ((Get-RunValue) -eq "`"$exe`" --allow-origin $origin") 'it starts at sign-in, for the hosted app'
-Assert (Test-Path "${programs}Start Canal.lnk") 'it has a Start menu entry'
+Assert (Test-Path "${programs}Canal Headset Bridge.lnk") 'it has a Start menu entry under its own name'
+$command = (Get-ItemProperty "$linkKey\shell\open\command").'(default)'
+Assert ($command -eq "`"$exe`" --allow-origin $origin --link `"%1`"") 'canal: links start it, and nothing in the link becomes an option'
 Add-Type -AssemblyName System.Drawing
 Assert ([Drawing.Icon]::ExtractAssociatedIcon($exe).Width -gt 0) 'the program carries an icon'
 
@@ -62,6 +65,13 @@ Assert (Wait-Until { (Get-Canal).Count -eq 1 }) 'Canal is running after setup'
 Assert ((Get-Status '/api/battery') -eq 401) 'it answers, and wants a token'
 Assert ((Get-PairStatus $origin) -eq 200) 'it offers pairing to the hosted app'
 Assert ((Get-PairStatus 'https://example.com') -eq 403) 'and to nobody else'
+
+# Stop it, then start it the way the web app does.
+Get-Canal | Stop-Process -Force
+Assert (Wait-Until { (Get-Canal).Count -eq 0 }) 'Canal is stopped'
+Start-Process 'canal:start'
+Assert (Wait-Until { (Get-Canal).Count -eq 1 }) 'a canal: link starts it again'
+Assert (Wait-Until { try { (Get-PairStatus $origin) -eq 200 } catch { $false } }) 'ready to pair with the hosted app'
 
 $first = (Get-Canal).Id
 Invoke-Quietly $Setup
@@ -85,5 +95,6 @@ Assert ($p.WaitForExit(120000) -and $p.ExitCode -eq 0) 'the registered uninstall
 Assert (Wait-Until { -not (Test-Path $dir) }) 'removing it removes the folder'
 Assert ((Get-Canal).Count -eq 0) 'and stops Canal'
 Assert (-not (Get-RunValue)) 'and the sign-in entry'
-Assert (-not (Test-Path "${programs}Start Canal.lnk")) 'and the Start menu entry'
+Assert (-not (Test-Path "${programs}Canal Headset Bridge.lnk")) 'and the Start menu entry'
+Assert (-not (Test-Path $linkKey)) 'and the canal: links'
 Assert (-not (Test-Path $uninstallKey)) 'and the entry under installed apps'
