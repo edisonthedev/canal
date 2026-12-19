@@ -215,8 +215,12 @@
         <button type="button" class="shut" aria-label="Close" title="Close (Esc)" onclick={() => (open = null)}><Icon name="close" /></button>
       </div>
 
+      {#if headset.held}
+        <div class="holding" role="status" style:--hold="{headset.held}ms" transition:fade={{ duration: 200 * move }}>Sending to your headset. One moment.</div>
+      {/if}
+
       {#key open}
-        <div class="controls" in:fly={{ y: 12 * move, duration: 340 * move, easing: cubicOut }}>
+        <div class="controls" class:held={headset.held > 0} in:fly={{ y: 12 * move, duration: 340 * move, easing: cubicOut }}>
           {#each sections as section (sectionKey(section))}
             <div class="card">
               {#if headset.battery === null}
@@ -474,6 +478,48 @@
     overflow-y: auto;
     padding-top: 0.6rem;
     scrollbar-width: none;
+  }
+
+  /* Shown only to someone who has pushed Canal to its limit: the controls drain of colour until
+     it takes changes again, and the line under the words runs down the time left. */
+  .holding {
+    position: relative;
+    overflow: hidden;
+    margin-top: 0.6rem;
+    padding: 0.6rem 1rem;
+    font-size: 0.85rem;
+    text-align: center;
+    background: var(--surface-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+  }
+
+  .holding::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    background: var(--accent);
+    transform-origin: left;
+    animation: run-down var(--hold) linear forwards;
+  }
+
+  @keyframes run-down {
+    to {
+      transform: scaleX(0);
+    }
+  }
+
+  /* What is in the cards fades, not the cards: they stay solid over the headset behind them. */
+  .card > :global(*) {
+    transition:
+      filter 0.35s ease,
+      opacity 0.35s ease;
+  }
+
+  .held .card > :global(*) {
+    filter: saturate(0.1);
+    opacity: 0.55;
   }
 
   .card {

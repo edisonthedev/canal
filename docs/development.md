@@ -95,11 +95,18 @@ canal.exe --tune spatial_ms=1200 --tune switch_ms=400
 | `preset_ms` | 1000 | 600 - 5000 | sound and mic presets |
 | `hid_ms` | 1000 | 600 - 10000 | settings stored in the headset (sidetone, auto power-off) |
 | `eq_reset_ms` | 1000 | 600 - 5000 | the equalizer reset |
-| `switches_per_window` | 8 | 2 - 20 | switches and presets accepted per window, across all controls |
+| `switches_per_window` | 12 | 2 - 20 | switches and presets accepted per window, across all controls |
 | `switch_window_s` | 5 | 2 - 30 | length of that window, in seconds |
 | `changes_per_second` | 12 | 4 - 24 | all changes together |
 | `failures_before_rest` | 3 | 2 - 10 | engine failures in a row before it is left alone |
 | `rest_s` | 10 | 5 - 60 | how long it is left alone, in seconds |
+| `cool_per_min` | 60 | 30 - 120 | how fast the ladder's heat drains, per minute |
+| `warm_at` | 12 | 10 - 15 | heat at which heavy changes are first spaced out |
+| `hot_at` | 18 | 16 - 23 | heat at which they are spaced out further |
+| `hold_at` | 28 | 24 - 60 | heat at which everything is held |
+| `warm_gap_ms` | 1200 | 600 - 5000 | space between heavy changes, first step |
+| `hot_gap_ms` | 2000 | 1200 - 8000 | space between heavy changes, second step |
+| `hold_s` | 8 | 3 - 30 | how long a hold lasts, in seconds |
 
 The ranges are the safety floor and ceiling. A value outside its range, an unknown name, a
 repeat or anything that is not plain digits makes Canal exit with code 2 instead of starting
@@ -110,6 +117,23 @@ time in effect for every control as `settle_ms`.
 To tune by feel, restart Canal with different values and try the toggles from the web app. When
 a value settles, change its default in the table; the unit test that pins the defaults will tell
 you which other tests to update.
+
+### The ladder
+
+The grace times above apply to everyone. The ladder is for someone who will not stop, and ordinary
+use should never meet it. Each change adds heat that drains away steadily: a switch adds 1, a
+preset or a headset setting 2, a slider move 0.1, and while slowed the same change adds two or
+three times as much. "Heavy" changes (switches, presets, headset settings, equalizer reset) are
+the ones it spaces out. Time the ladder itself makes someone wait drains nothing.
+
+The simulated people in `controls.rs` are the specification. Some look around, compare a sound,
+try presets, fidget or drag sliders, plus two thousand random sessions, and none of them may
+reach the first step. Others mash buttons and must be held within 35 seconds. Change a default
+and these tests say who it now affects.
+
+A reply to a change carries `"pace":{"level":1,"hold_ms":1200}` only while the ladder is pressing:
+level 1 or 2 means heavy controls wait `hold_ms`, level 3 means nothing is accepted for that long.
+`GET /api/controls` marks heavy controls with `"heavy":true`.
 
 ## Web app
 

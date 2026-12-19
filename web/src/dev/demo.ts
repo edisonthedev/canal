@@ -78,10 +78,49 @@ const values: Record<string, Value> = {
   auto_off_minutes: 30,
 };
 
+/** A rough copy of Canal's ladder (bridge/src/controls.rs), only to show how it looks. */
+function ladder() {
+  let heat = 0;
+  let then = 0;
+  let heldUntil = 0;
+  let next = 0;
+  return (heavy: boolean) => {
+    const now = performance.now();
+    if (now < heldUntil || (heavy && now < next)) {
+      const wait = Math.ceil((now < heldUntil ? heldUntil : next) - now);
+      return { refused: wait, pace: { level: now < heldUntil ? 3 : 1, hold_ms: wait } };
+    }
+    heat = Math.max(0, heat - Math.max(0, now - then) / 1000);
+    then = now;
+    const rung = heat >= 18 ? 2 : heat >= 12 ? 1 : 0;
+    heat += heavy ? 1 + rung : 0.1;
+    if (heat >= 28) {
+      heldUntil = then = now + 8000;
+      heat = 12;
+      return { pace: { level: 3, hold_ms: 8000 } };
+    }
+    const level = heat >= 18 ? 2 : heat >= 12 ? 1 : 0;
+    const gap = [0, 1200, 2000][level]!;
+    if (heavy) then = next = now + gap;
+    return { pace: heavy && level ? { level, hold_ms: gap } : undefined };
+  };
+}
+
 const later = <T>(result: T, ms: number) => new Promise<T>((resolve) => setTimeout(() => resolve(result), ms));
 
 /** `?demo&off` shows the app with the pretend headset switched off. */
 export function demoSession() {
+  const pace = ladder();
+  const heavy = (id: string) => {
+    const kind = CONTROLS.find((control) => control.id === id)?.kind;
+    return kind === "toggle" || kind === "choice" || id === "sidetone" || id.startsWith("auto_off");
+  };
+  const paced = (id: string, value: Value, ms: number, apply: () => void) => {
+    const { refused, pace: told } = pace(heavy(id));
+    if (refused !== undefined) return later<Outcome>({ ok: false, error: "slowed", retry_after_ms: refused, pace: told }, 20);
+    apply();
+    return later<Outcome>({ ok: true, value, pace: told }, ms);
+  };
   // Read each time, so the address can be changed to switch it off and on while the app is open.
   const battery = () => {
     const on = !new URLSearchParams(location.search).has("off");
@@ -89,15 +128,12 @@ export function demoSession() {
   };
   return {
     battery: () => later(battery(), 200),
-    controls: () => later(CONTROLS, 60),
+    controls: () => later(CONTROLS.map((control) => ({ ...control, ...(heavy(control.id) && { heavy: true }) })), 60),
     state: () => later<State>({ battery: battery(), values: { ...values }, errors: {} }, 700),
-    set: (id: string, value: Value) => {
-      values[id] = value;
-      return later<Outcome>({ ok: true, value }, 120);
-    },
+    set: (id: string, value: Value) => paced(id, value, 120, () => void (values[id] = value)),
     resetEq: (id: string) => {
-      values[id] = Array<number>(10).fill(0);
-      return later<Outcome>({ ok: true, value: values[id] }, 200);
+      const flat = Array<number>(10).fill(0);
+      return paced(id, flat, 200, () => void (values[id] = flat));
     },
     unpair: () => later(undefined, 50),
   };

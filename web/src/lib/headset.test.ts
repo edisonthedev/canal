@@ -106,18 +106,115 @@ describe("switches", () => {
     expect(headset.values.spatial).toBe(false);
   });
 
-  it("go back and are not retried when Canal refuses", async () => {
+  it("stay where they were put when Canal says not yet, and are sent when it will take them", async () => {
     const { bridge, headset } = await connected();
     bridge.set.mockResolvedValueOnce(throttled(3000));
     headset.change(toggle, true);
     await settle(0);
-    expect(headset.values.spatial).toBe(false);
-    expect(headset.errors.spatial).toBe("slow down");
+    expect(headset.values.spatial).toBe(true);
+    expect(headset.errors.spatial).toBe("");
     await settle(2999);
     expect(headset.locked.spatial).toBe(true);
-    await settle(1);
-    expect(headset.locked.spatial).toBe(false);
     expect(bridge.set).toHaveBeenCalledTimes(1);
+    await settle(1);
+    expect(bridge.set).toHaveBeenCalledTimes(2);
+    await settle(800);
+    expect(headset.locked.spatial).toBe(false);
+    expect(headset.values.spatial).toBe(true);
+  });
+
+  it("go back and say why if Canal never takes them", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockResolvedValue(throttled(1000));
+    headset.change(toggle, true);
+    await settle(60_000);
+    expect(bridge.set).toHaveBeenCalledTimes(5);
+    expect(headset.values.spatial).toBe(false);
+    expect(headset.errors.spatial).toBe("slow down");
+    expect(headset.locked.spatial).toBe(false);
+  });
+
+  it("go back at once when Canal refuses for good", async () => {
+    const { bridge, headset } = await connected();
+    bridge.set.mockResolvedValueOnce({ ok: false, error: "the headset did not answer" });
+    headset.change(toggle, true);
+    await settle(1000);
+    expect(headset.values.spatial).toBe(false);
+    expect(headset.errors.spatial).toBe("the headset did not answer");
+    expect(bridge.set).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the ladder", () => {
+  const heavy: Control = { ...toggle, id: "bass_boost", settle_ms: 500, heavy: true };
+  const other: Control = { ...heavy, id: "mic_eq" };
+  const paced = (value: Value, level: number, hold_ms: number): Outcome => ({ ok: true, value, pace: { level, hold_ms } });
+
+  async function onTheLadder(level: number, hold_ms: number) {
+    const fake = await connected();
+    fake.bridge.controls.mockResolvedValue([heavy, other, slider, eq]);
+    fake.bridge.set.mockResolvedValueOnce(paced(true, level, hold_ms));
+    fake.headset.change(heavy, true);
+    await settle(0);
+    return fake;
+  }
+
+  it("is not there for ordinary use", async () => {
+    const { headset } = await connected();
+    headset.change(heavy, true);
+    await settle(0);
+    expect(headset.slowed).toBe(0);
+    expect(headset.held).toBe(0);
+    expect(headset.waiting(other)).toBe(false);
+  });
+
+  it("locks the heavy controls for the gap while slowed, and leaves sliders alone", async () => {
+    const { bridge, headset } = await onTheLadder(1, 1200);
+    expect(headset.waiting(other)).toBe(true);
+    expect(headset.waiting(slider)).toBe(false);
+    headset.change(other, true);
+    headset.change(slider, 70);
+    await settle(1199);
+    expect(bridge.set.mock.calls.map(([id]) => id)).toEqual(["bass_boost", "volume"]);
+    await settle(1);
+    expect(headset.waiting(other)).toBe(false);
+    headset.change(other, true);
+    expect(bridge.set).toHaveBeenLastCalledWith("mic_eq", true);
+  });
+
+  it("locks everything while held, then lets go", async () => {
+    const { bridge, headset } = await onTheLadder(3, 8000);
+    expect(headset.held).toBe(8000);
+    expect(headset.waiting(slider)).toBe(true);
+    headset.change(other, true);
+    await headset.resetEq(eq);
+    expect(bridge.set).toHaveBeenCalledTimes(1);
+    expect(bridge.resetEq).not.toHaveBeenCalled();
+    await settle(8000);
+    expect(headset.held).toBe(0);
+    headset.change(other, true);
+    expect(bridge.set).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not stretched by answers that arrive during a wait", async () => {
+    const { bridge, headset } = await onTheLadder(3, 8000);
+    await settle(6000);
+    bridge.resetEq.mockResolvedValue({ ok: false, error: "slow down", retry_after_ms: 2000, pace: { level: 3, hold_ms: 2000 } });
+    bridge.set.mockResolvedValueOnce({ ok: false, error: "slow down", retry_after_ms: 2000, pace: { level: 3, hold_ms: 2000 } });
+    headset.change(slider, 70);
+    expect(headset.held).toBe(8000);
+    await settle(2000);
+    expect(headset.held).toBe(0);
+  });
+
+  it("sends an equalizer reset when Canal will take it", async () => {
+    const { bridge, headset } = await connected();
+    bridge.resetEq.mockResolvedValueOnce({ ok: false, error: "slow down", retry_after_ms: 2000 });
+    const reset = headset.resetEq(eq);
+    await settle(2000);
+    await reset;
+    expect(bridge.resetEq).toHaveBeenCalledTimes(2);
+    expect(headset.errors.eq).toBe("");
   });
 });
 

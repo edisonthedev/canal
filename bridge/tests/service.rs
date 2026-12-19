@@ -240,7 +240,7 @@ fn settle_ms_of(svc: &Service, id: &str) -> u64 {
     let at = body.find(&format!("\"id\":\"{id}\"")).unwrap_or_else(|| panic!("{id} not in {body}"));
     let tail = &body[at..];
     let end = tail.find('}').unwrap();
-    tail[..end].split("\"settle_ms\":").nth(1).and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("no settle_ms for {id} in {}", &tail[..end]))
+    number_after(&tail[..end], "settle_ms").unwrap_or_else(|| panic!("no settle_ms for {id} in {}", &tail[..end]))
 }
 
 #[test]
@@ -309,6 +309,52 @@ fn the_equalizer_reset_is_paced_too() {
         assert_eq!(again.status, 429, "{}", again.body);
     }
     svc.assert_healthy("eq reset spam");
+}
+
+/// Reads the number that follows `"key":` in a flat reply.
+fn number_after(body: &str, key: &str) -> Option<u64> {
+    let tail = body.split(&format!("\"{key}\":")).nth(1)?;
+    tail.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+}
+
+#[test]
+fn hammering_climbs_the_ladder_to_a_hold_and_recovers() {
+    // Thresholds at their lowest so the climb takes seconds. Only headset settings are sent: their
+    // refusal by --no-device does not count as an engine failure, so the engine never rests.
+    let mut svc = Service::start_with(&["--tune", "hid_ms=600", "--tune", "warm_at=10", "--tune", "hot_at=16", "--tune", "hold_at=24", "--tune", "warm_gap_ms=600", "--tune", "hot_gap_ms=1200", "--tune", "hold_s=3", "--tune", "cool_per_min=30"]);
+    let bodies = ["{\"id\":\"sidetone\",\"value\":10}", "{\"id\":\"auto_off\",\"value\":true}", "{\"id\":\"auto_off_minutes\",\"value\":30}"];
+    let quiet = svc.post_json("/api/set", bodies[0]);
+    assert!(!quiet.body.contains("pace"), "nothing to report in ordinary use: {}", quiet.body);
+
+    let started = Instant::now();
+    let mut seen = Vec::new();
+    let mut next = 1;
+    while seen.last() != Some(&3) {
+        assert!(started.elapsed() < Duration::from_secs(40), "never held; levels seen: {seen:?}");
+        let r = svc.post_json("/api/set", bodies[next % bodies.len()]);
+        if let Some(level) = number_after(&r.body, "level") {
+            if seen.last() != Some(&level) {
+                seen.push(level);
+            }
+        }
+        if r.status == 429 {
+            thread::sleep(Duration::from_millis(number_after(&r.body, "retry_after_ms").expect("says how long")));
+        } else {
+            next += 1;
+        }
+    }
+    assert_eq!(seen.first(), Some(&1), "{seen:?}");
+    assert!(seen.contains(&2), "{seen:?}");
+
+    // Held: every control, sliders too, and told how long.
+    let refused = svc.post_json("/api/set", "{\"id\":\"volume\",\"value\":10}");
+    assert_eq!(refused.status, 429, "{}", refused.body);
+    assert_eq!(number_after(&refused.body, "level"), Some(3), "{}", refused.body);
+    let ms = number_after(&refused.body, "retry_after_ms").expect("says how long");
+    assert!((1..=3001).contains(&ms), "{ms}");
+    thread::sleep(Duration::from_millis(ms));
+    assert_eq!(svc.post_json("/api/set", bodies[0]).status, 200, "usable again after the hold");
+    svc.assert_healthy("the ladder");
 }
 
 #[test]
