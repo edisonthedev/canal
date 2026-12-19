@@ -25,6 +25,7 @@ const REACH = 0.75;
 /** Edges flatter than this are not drawn as outlines while both their triangles are there. */
 const CREASE_DEGREES = 25;
 
+const BYTE = 5120;
 const FLOAT = 5126;
 const UNSIGNED_SHORT = 5123;
 const UNSIGNED_INT = 5125;
@@ -40,6 +41,13 @@ export function readGlb(buffer) {
 function read(glb, index) {
   const accessor = glb.json.accessors[index];
   const view = glb.json.bufferViews[accessor.bufferView];
+  // The shipped model's normals: a byte per axis, -127 to 127 standing for -1 to 1.
+  if (accessor.componentType === BYTE && accessor.normalized && accessor.type === "VEC3") {
+    const at = glb.bin.byteOffset + (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+    const stride = view.byteStride ?? 3;
+    const raw = new Int8Array(glb.bin.buffer, at, accessor.count * stride);
+    return Float32Array.from({ length: accessor.count * 3 }, (_, i) => Math.max(raw[Math.floor(i / 3) * stride + (i % 3)] / 127, -1));
+  }
   if (view.byteStride && view.byteStride !== (accessor.type === "VEC3" ? 12 : 0)) throw new Error("interleaved data is not supported");
   const width = accessor.type === "VEC3" ? 3 : 1;
   const Type = accessor.componentType === FLOAT ? Float32Array : accessor.componentType === UNSIGNED_SHORT ? Uint16Array : accessor.componentType === UNSIGNED_INT ? Uint32Array : null;

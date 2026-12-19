@@ -182,7 +182,7 @@ touched.
 
 The whole model is `web/model/headset.full.glb`. The site ships `src/assets/headset.glb`, the same
 model without the triangles that no camera in the app can show, since the headset cannot be turned
-by hand. After changing the model or the camera views, rewrite it with:
+by hand, and with its normals stored in a byte per axis. After changing the model or the camera views, rewrite it with:
 
 ```sh
 pnpm run trim

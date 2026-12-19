@@ -6,8 +6,11 @@ import { draw, grid, poses, primitives, readGlb } from "./model-visibility.mjs";
 const load = (path) => readGlb(readFileSync(fileURLToPath(new URL(path, import.meta.url))));
 const source = load("../model/headset.full.glb");
 const trimmed = load("../src/assets/headset.glb");
-const full = primitives(source);
+const exact = primitives(source);
 const shipped = primitives(trimmed);
+// The shipped normals are rounded to a byte. Round the full model's the same way, so that the
+// pictures differ only if triangles are missing.
+const full = exact.map((p) => ({ ...p, normal: p.normal.map((n) => Math.round(n * 127) / 127) }));
 
 const SIZE = 500;
 /** The app's views and the halfway points between them. */
@@ -32,6 +35,22 @@ describe("the trimmed headset model", () => {
   it("is checked by a test that notices missing triangles", () => {
     // From behind, which the app never shows, the cuts are there to see.
     expect(differences({ ...LOOKS[0], yaw: LOOKS[0].yaw + Math.PI })).toBeGreaterThan(100);
+  });
+
+  it("keeps every surface direction to within one step of a byte", () => {
+    const at = (p, v) => `${p.name} ${p.local[v * 3]} ${p.local[v * 3 + 1]} ${p.local[v * 3 + 2]}`;
+    const normals = new Map();
+    for (const p of exact) {
+      for (let v = 0; v < p.local.length / 3; v++) normals.set(at(p, v), [...(normals.get(at(p, v)) ?? []), p.normal.subarray(v * 3, v * 3 + 3)]);
+    }
+    let worst = 0;
+    for (const p of shipped) {
+      for (let v = 0; v < p.local.length / 3; v++) {
+        const off = (normals.get(at(p, v)) ?? []).map((n) => Math.max(...[0, 1, 2].map((axis) => Math.abs(n[axis] - p.normal[v * 3 + axis]))));
+        worst = Math.max(worst, Math.min(Infinity, ...off));
+      }
+    }
+    expect(worst).toBeLessThanOrEqual(1 / 127);
   });
 
   it("is the smaller of the two, with every named node still in place", () => {
