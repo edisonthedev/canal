@@ -10,6 +10,7 @@
 use crate::json::Json;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::{env, fs, mem, thread::sleep, time::Duration};
 
@@ -61,15 +62,43 @@ struct WintrustData {
     signature_settings: *mut c_void,
 }
 
+/// The start of CRYPT_PROVIDER_CERT: all that is read from it.
+#[repr(C)]
+struct ProviderCert {
+    size: u32,
+    cert: *const c_void,
+}
+
 #[link(name = "wintrust")]
 extern "system" {
     fn WinVerifyTrust(window: *mut c_void, action: *const Guid, data: *mut WintrustData) -> i32;
+    fn WTHelperProvDataFromStateData(state: *mut c_void) -> *mut c_void;
+    fn WTHelperGetProvSignerFromChain(provider: *mut c_void, signer: u32, counter_signer: i32, counter_index: u32) -> *mut c_void;
+    fn WTHelperGetProvCertFromChain(signer: *mut c_void, index: u32) -> *const ProviderCert;
 }
 
-/// Refuses a library whose Authenticode signature is missing, broken or not from a trusted
-/// publisher. This stops a swapped-in or corrupted file from being loaded into the bridge.
-/// Revocation is not checked online: the bridge never makes network requests.
+#[link(name = "crypt32")]
+extern "system" {
+    fn CertGetNameStringW(cert: *const c_void, kind: u32, flags: u32, parameter: *mut c_void, name: *mut u16, length: u32) -> u32;
+}
+
+/// The only publisher whose library is loaded.
+const PUBLISHER: &str = "Razer USA Ltd.";
+
+/// Refuses a library that does not carry a valid Authenticode signature from Razer. This stops a
+/// swapped-in or corrupted file from being loaded into the bridge. Revocation is not checked
+/// online: the bridge never makes network requests.
 fn verify_signed(path: &Path) -> Result<(), String> {
+    let publisher = publisher_of(path)?;
+    if publisher == PUBLISHER {
+        Ok(())
+    } else {
+        Err(format!("refusing to load {}: it is signed by \"{publisher}\", not by {PUBLISHER}", path.display()))
+    }
+}
+
+/// Who signed a file, if Windows trusts the signature.
+fn publisher_of(path: &Path) -> Result<String, String> {
     const WTD_UI_NONE: u32 = 2;
     const WTD_REVOKE_NONE: u32 = 0;
     const WTD_CHOICE_FILE: u32 = 1;
@@ -97,17 +126,42 @@ fn verify_signed(path: &Path) -> Result<(), String> {
     let invalid_handle = -1isize as *mut c_void; // INVALID_HANDLE_VALUE: no window, never prompt
     // SAFETY: both structs are fully initialised and outlive the calls; the second call releases
     // the state allocated by the first, as the API requires.
-    let status = unsafe {
+    let (status, name) = unsafe {
         let status = WinVerifyTrust(invalid_handle, &GENERIC_VERIFY_V2, &mut data);
+        // The signer's name lives in the state, so read it before letting the state go.
+        let name = if status == 0 { signer_name(data.state) } else { None };
         data.state_action = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(invalid_handle, &GENERIC_VERIFY_V2, &mut data);
-        status
+        (status, name)
     };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(format!("refusing to load {}: its digital signature is not valid (trust status {:#x})", path.display(), status as u32))
+    if status != 0 {
+        return Err(format!("refusing to load {}: its digital signature is not valid (trust status {:#x})", path.display(), status as u32));
     }
+    name.ok_or_else(|| format!("refusing to load {}: its signer cannot be read", path.display()))
+}
+
+/// The display name on the certificate that signed, from a successful verification's state.
+///
+/// SAFETY: `state` must be the live state of a WinVerifyTrust call that has not been closed.
+unsafe fn signer_name(state: *mut c_void) -> Option<String> {
+    const CERT_NAME_SIMPLE_DISPLAY_TYPE: u32 = 4;
+    let provider = WTHelperProvDataFromStateData(state);
+    if provider.is_null() {
+        return None;
+    }
+    let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
+    if signer.is_null() {
+        return None;
+    }
+    // Index 0 of the chain is the signing certificate itself.
+    let leaf = WTHelperGetProvCertFromChain(signer, 0);
+    if leaf.is_null() || (*leaf).cert.is_null() {
+        return None;
+    }
+    let mut name = [0u16; 256];
+    let length = CertGetNameStringW((*leaf).cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, std::ptr::null_mut(), name.as_mut_ptr(), name.len() as u32);
+    // The length counts the closing NUL, so 1 means there is no name.
+    (length > 1).then(|| String::from_utf16_lossy(&name[..length as usize - 1]))
 }
 
 #[link(name = "ole32")]
@@ -125,20 +179,25 @@ fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+/// The numbers in a file name, so that 1.1.42 counts as newer than 1.1.9.
+fn version_of(name: &str) -> Vec<u64> {
+    name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+}
+
 /// Newest ThxV3Native_*.dll in Synapse's install folder.
 pub fn find_dll() -> Result<PathBuf, String> {
     let base = env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
     let dir = PathBuf::from(base).join(r"Razer\RazerAppEngine\User Data\Apps\Common\thxv3common");
     let rd = fs::read_dir(&dir).map_err(|e| format!("THX folder not found ({}): {e}", dir.display()))?;
-    let mut best: Option<PathBuf> = None;
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
     for entry in rd.flatten() {
         let p = entry.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-        if name.starts_with("thxv3native") && name.ends_with(".dll") && best.as_ref().map_or(true, |b| p > *b) {
-            best = Some(p);
+        if name.starts_with("thxv3native") && name.ends_with(".dll") && best.as_ref().map_or(true, |(newest, _)| version_of(&name) > *newest) {
+            best = Some((version_of(&name), p));
         }
     }
-    best.ok_or_else(|| format!("no ThxV3Native DLL in {}", dir.display()))
+    best.map(|(_, p)| p).ok_or_else(|| format!("no ThxV3Native DLL in {}", dir.display()))
 }
 
 impl Drop for Thx {
@@ -157,6 +216,10 @@ impl Thx {
         // SAFETY: plain COM init on the current thread with no reserved pointer.
         unsafe { CoInitializeEx(std::ptr::null_mut(), 0) };
         let dll = find_dll()?;
+        // Held open without write or delete sharing until it is loaded, so that the file checked
+        // is the file that runs.
+        const FILE_SHARE_READ: u32 = 1;
+        let _held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&dll).map_err(|e| format!("cannot open {}: {e}", dll.display()))?;
         verify_signed(&dll)?;
         // SAFETY: plain Win32 loader call with a NUL-terminated absolute path that outlives it.
         let lib = unsafe { LoadLibraryExW(wide(&dll).as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
@@ -299,6 +362,31 @@ mod tests {
         let me = env::current_exe().expect("test exe path");
         let err = verify_signed(&me).expect_err("unsigned file must be refused");
         assert!(err.contains("signature is not valid"), "{err}");
+    }
+
+    #[test]
+    fn a_library_signed_by_someone_else_is_refused() {
+        // Edge is on every Windows machine that runs these, and Microsoft signs the file itself.
+        let edge = Path::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
+        if edge.exists() {
+            assert_eq!(publisher_of(edge).as_deref(), Ok("Microsoft Corporation"));
+            let err = verify_signed(edge).expect_err("only Razer's library may be loaded");
+            assert!(err.contains("not by Razer"), "{err}");
+        }
+    }
+
+    /// Only reads the file. Skipped where Synapse is not installed.
+    #[test]
+    fn the_installed_library_passes() {
+        if let Ok(dll) = find_dll() {
+            assert_eq!(verify_signed(&dll), Ok(()));
+        }
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(version_of("thxv3native_v1.1.42.1.dll") > version_of("thxv3native_v1.1.9.1.dll"));
+        assert!(version_of("thxv3native_v2.0.0.dll") > version_of("thxv3native_v1.9.9.dll"));
     }
 
     #[test]

@@ -258,6 +258,10 @@ fn read_request(s: &mut TcpStream) -> Result<Request, u16> {
     let mut chunk = [0u8; 1024];
     let end = loop {
         if let Some(p) = find(&buf, b"\r\n\r\n") {
+            // The end can arrive in the same read that goes over the limit.
+            if p + 4 > MAX_HEADER {
+                return Err(413);
+            }
             break p + 4;
         }
         if buf.len() > MAX_HEADER {

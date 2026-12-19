@@ -515,6 +515,19 @@ fn odd_paths_find_nothing() {
 // ---- malformed and hostile requests --------------------------------------------------------
 
 #[test]
+fn headers_over_the_limit_are_refused() {
+    let mut svc = Service::start();
+    let port = svc.port;
+    let padded = |pad: usize| format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Pad: {}\r\n\r\n", "a".repeat(pad));
+    assert_eq!(exchange(port, padded(7_900).as_bytes()).status, 200);
+    for over in [8_200, 8_600, 9_000] {
+        let status = exchange(port, padded(over).as_bytes()).status;
+        assert!(status == 413 || status == 0, "{over} bytes of padding -> {status}");
+    }
+    svc.assert_healthy("long headers");
+}
+
+#[test]
 fn garbage_does_not_hurt_it() {
     let mut svc = Service::start();
     let p = svc.port;
