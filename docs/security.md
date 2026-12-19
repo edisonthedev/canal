@@ -106,6 +106,20 @@ Know what you are trusting:
   a stolen account), it can change them for as long as it stays paired. It can do nothing beyond
   the control table.
 
+## The installer
+
+It installs for one user and asks for no administrator rights. It puts `canal.exe` in
+`%LOCALAPPDATA%\Programs\Canal`, adds two Start menu entries, and, unless you clear the box, one
+value under your account's `Run` key so Canal starts at sign-in. Removing it takes all of that
+away. It contains no vendor files and downloads nothing.
+
+The installed Canal is started with `--allow-origin https://edisonthedev.github.io`. An origin is
+a host, not a path, so this covers every page published on that GitHub account, not only the app.
+Pairing still needs your click in Canal's window.
+
+Releases are built by GitHub Actions from a tagged commit, with checksums and a build
+attestation. They are not code signed yet.
+
 ## What was checked
 
 - Unit tests for the command allowlist (every module and register is swept), the governor and

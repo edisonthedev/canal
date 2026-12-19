@@ -10,9 +10,10 @@ It exists because Synapse stopped starting here, and once it was clear what Syna
 does, there was no good reason for it to need hundreds of megabytes of background processes.
 Canal does the same job in half a megabyte.
 
+**[Install Canal](#install)**, then open <https://edisonthedev.github.io/canal/>.
+
 It comes in two parts: the bridge, a small Windows program, and a web app that shows the headset
-in 3D and puts its settings beside the part they change. The app is at
-<https://edisonthedev.github.io/canal/>.
+in 3D and puts its settings beside the part they change.
 
 ```mermaid
 flowchart LR
@@ -51,10 +52,30 @@ xychart-beta
 
 The Synapse figure is the rough total of its processes while it is running. The executable is
 about 500 KB. It uses no CPU while idle, runs at below-normal priority with
-Windows' efficiency hint, and has no window, tray icon, service, installer or telemetry. The
-THX library is only loaded the first time an effect is requested.
+Windows' efficiency hint, and has no window, tray icon, service or telemetry. The THX library is
+only loaded the first time an effect is requested.
 
-## Quick start
+## Install
+
+You need Windows 10 or 11 (64-bit) and **Razer Synapse, having set up your headset once**. Canal
+uses the THX library and audio drivers Synapse installed; Synapse does not have to stay running.
+No Razer files are part of Canal. Without them only battery, sidetone and auto power-off work.
+
+1. Download `canal-setup-<version>.exe` from the
+   [latest release](https://github.com/edisonthedev/canal/releases/latest) and run it. It installs
+   for your account only and needs no administrator rights.
+2. Open <https://edisonthedev.github.io/canal/> and press **Connect**.
+3. Allow it in Canal's small window. Chrome-based browsers also ask once whether the site may
+   reach apps on your device.
+
+Canal starts when you sign in, unless you clear that box during setup. To remove it, use
+Settings, Apps, Installed apps.
+
+The installer is not code signed yet, so Windows may say it protected your PC. Each release lists
+checksums, and `gh attestation verify <file> --repo edisonthedev/canal` shows that a file was
+built by this repository's workflow.
+
+## Build it yourself
 
 You need the project-local toolchain once (see [development](docs/development.md)), then:
 
@@ -66,17 +87,9 @@ cargo build --release
 ```
 
 Open <http://127.0.0.1:47821/> for the built-in test page, which has a control for everything
-above. `canalctl.exe` is a small command-line tool for scripting and debugging.
-
-To use the hosted app, start Canal naming its origin, open
-<https://edisonthedev.github.io/canal/> and press Connect:
-
-```powershell
-.\target\x86_64-pc-windows-gnullvm\release\canal.exe --allow-origin https://edisonthedev.github.io
-```
-
-Canal asks you to allow the page in a small window, and Chrome-based browsers ask once whether
-the site may reach apps on your device. Both are needed.
+above. `canalctl.exe` is a small command-line tool for scripting and debugging. A Canal started by
+hand only talks to the hosted app if you name it:
+`--allow-origin https://edisonthedev.github.io`.
 
 To run the web app yourself instead, start Canal with `--allow-origin http://localhost:5173` and,
 with Node and pnpm installed:
@@ -93,9 +106,6 @@ Then open <http://localhost:5173/> and press Connect.
 To let a web page of your own use it, start Canal with `--allow-origin https://<your site>`
 (see [security](docs/security.md)).
 
-The THX controls rely on the THX audio components that Synapse installed. Synapse itself does
-not need to be running.
-
 ## Safety
 
 Canal can only change the settings in the table above. It has no code to read microphone
@@ -109,6 +119,7 @@ against, are in [security](docs/security.md).
 ```
 bridge/    the Rust service and its command-line tool
 web/       the web app
+installer/ the Windows installer
 docs/      architecture, protocol, security and development notes
 env.ps1    activates the project-local toolchain for one shell session
 ```
@@ -123,7 +134,7 @@ env.ps1    activates the project-local toolchain for one shell session
 ## Status
 
 Working and tested on the BlackShark V2 Pro (2020, USB `1532:0528`) on Windows 11. Still to
-come: a packaged release of the bridge, a per-app volume mixer, and a Linux backend.
+come: a winget package, a per-app volume mixer, and a Linux backend.
 
 Canal is a personal project and is not affiliated with or endorsed by Razer. "Razer",
 "BlackShark" and "THX" belong to their owners. No vendor files are included in this repository.

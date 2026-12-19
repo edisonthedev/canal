@@ -16,11 +16,13 @@
 
   type Session = Bridge & { unpair(): Promise<void> };
 
+  const INSTALL = "https://github.com/edisonthedev/canal#install";
+
   const WHY: Record<PairingFailure, string> = {
     blocked: "Your browser blocked the pairing window. Allow pop-ups for this site and try again.",
     cancelled: "You cancelled. Nothing was shared.",
     closed: "The pairing window was closed before you allowed it.",
-    unreachable: `Canal did not answer. Check that it is running, started with --allow-origin ${location.origin}, and that your browser may reach your local network.`,
+    unreachable: "Canal did not answer. Check that it is installed and running, and that your browser may reach your local network.",
   };
 
   let client: Session | null = null;
@@ -240,7 +242,7 @@
           {#if pairing}
             <button type="button" class="link" onclick={() => pairing?.abort()}>Cancel</button>
           {:else}
-            <p>Needs Canal running on this computer</p>
+            <p>Needs <a href={INSTALL}>Canal</a> running on this computer</p>
           {/if}
         {:else if screen === "off"}
           <p role="status">{receiverMissing ? "Receiver not found" : "Headset is off"}</p>
@@ -430,6 +432,15 @@
     margin: 0;
     font-size: 0.85rem;
     color: var(--dim);
+  }
+
+  .below a {
+    color: inherit;
+    text-underline-offset: 0.2em;
+  }
+
+  .below a:hover {
+    color: var(--text);
   }
 
   .power {
