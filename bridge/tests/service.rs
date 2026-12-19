@@ -186,6 +186,10 @@ fn bad_command_lines_are_refused_quickly() {
         vec!["--tune"], vec!["--tune", "slider_ms"], vec!["--tune", "nope=1"], vec!["--tune", "slider_ms=0"], vec!["--tune", "slider_ms=39"],
         vec!["--tune", "hid_ms=1"], vec!["--tune", "spatial_ms=399"], vec!["--tune", "changes_per_second=25"], vec!["--tune", "changes_per_second=0"],
         vec!["--tune", "slider_ms=100", "--tune", "slider_ms=100"], vec!["--tune", "slider_ms=-5"], vec!["--tune", "slider_ms=1e2"],
+        // Pairing: exactly one well-formed origin, or Canal does not start.
+        vec!["--allow-origin"], vec!["--allow-origin", "*"], vec!["--allow-origin", "null"], vec!["--allow-origin", "http://evil.example"],
+        vec!["--allow-origin", "https://app.example/path"], vec!["--allow-origin", "https://app.example/"], vec!["--allow-origin", "https://*.example"],
+        vec!["--allow-origin", "https://a.example", "--allow-origin", "https://b.example"],
     ] {
         let out = Command::new(EXE).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
         assert_eq!(out.code(), Some(2), "args {args:?}");
@@ -739,4 +743,249 @@ fn eight_slow_clients_do_not_starve_a_real_one_for_long() {
     }
     assert!(served, "a real client was never served while 8 slow clients held the slots");
     svc.assert_healthy("8 slow clients");
+}
+
+// ---- pairing -------------------------------------------------------------------------------
+
+const APP: &str = "https://app.example";
+const APP_ENCODED: &str = "https%3A%2F%2Fapp.example";
+/// What a browser sends when a script opens a new window at a cross-site address.
+const NAVIGATION: [(&str, &str); 3] = [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")];
+
+fn paired_service() -> Service {
+    Service::start_with(&["--allow-origin", APP])
+}
+
+fn between(text: &str, start: &str) -> String {
+    text.split(start).nth(1).and_then(|t| t.split('"').next()).unwrap_or("").to_string()
+}
+
+fn open_window(svc: &Service) -> Response {
+    svc.req("GET", &format!("/pair?origin={APP_ENCODED}"), &NAVIGATION, b"")
+}
+
+/// The request the pairing window itself makes when "Allow" is clicked.
+fn grant(svc: &Service, ticket: &str) -> Response {
+    let own = format!("http://127.0.0.1:{}", svc.port);
+    let body = format!("{{\"ticket\":\"{ticket}\"}}");
+    svc.req("POST", "/pair/grant", &[("Origin", &own), ("Sec-Fetch-Site", "same-origin"), ("Content-Type", "application/json")], body.as_bytes())
+}
+
+/// Goes through the whole pairing and returns the app token.
+fn pair(svc: &Service) -> String {
+    let ticket = between(&open_window(svc).body, "TICKET = \"");
+    let r = grant(svc, &ticket);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let token = between(&r.body, "\"token\":\"");
+    assert_eq!(token.len(), 32, "{}", r.body);
+    token
+}
+
+/// A request as the paired web page would make it.
+fn from_origin(svc: &Service, origin: &str, method: &str, path: &str, token: &str, body: &str) -> Response {
+    let mut headers = vec![("Origin", origin), ("Sec-Fetch-Site", "cross-site"), ("X-Bridge-Token", token)];
+    if method == "POST" {
+        headers.push(("Content-Type", "application/json"));
+    }
+    svc.req(method, path, &headers, body.as_bytes())
+}
+
+fn app(svc: &Service, method: &str, path: &str, token: &str, body: &str) -> Response {
+    from_origin(svc, APP, method, path, token, body)
+}
+
+fn grants_the_app(r: &Response) -> bool {
+    r.head.contains(&format!("access-control-allow-origin: {APP}\r\n"))
+}
+
+#[test]
+fn pairing_does_not_exist_unless_asked_for() {
+    let mut svc = Service::start();
+    assert_eq!(open_window(&svc).status, 404);
+    assert_eq!(grant(&svc, "00000000000000000000000000000000").status, 404);
+    let tok = svc.token.clone();
+    for r in [app(&svc, "GET", "/api/battery", &tok, ""), svc.req("OPTIONS", "/api/set", &[("Origin", APP), ("Access-Control-Request-Method", "POST")], b"")] {
+        assert_eq!(r.status, 403, "{}", r.body);
+        assert!(!r.head.contains("access-control-"), "CORS granted with pairing off");
+    }
+    svc.assert_healthy("pairing off");
+}
+
+#[test]
+fn the_pairing_window_opens_only_for_the_allowed_site_by_navigation() {
+    let mut svc = paired_service();
+    let ok = open_window(&svc);
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert_eq!(between(&ok.body, "TICKET = \"").len(), 32);
+    assert_eq!(between(&ok.body, "ORIGIN = \""), APP);
+    assert!(ok.head.contains("x-frame-options: deny") && ok.head.contains("frame-ancestors 'none'"), "the window must not be framed");
+    assert!(!ok.head.contains("access-control-"), "no page may read the window");
+    assert!(!ok.body.contains(&svc.token), "the window must not carry the page token");
+
+    for query in ["/pair", "/pair?origin=", "/pair?origin=https%3A%2F%2Fevil.example", "/pair?origin=https%3A%2F%2Fapp.example%2F", "/pair?origin=https%3A%2F%2Fapp.example&x=1", "/pair?x=1&origin=https%3A%2F%2Fapp.example", "/pair?origin=%zz"] {
+        let r = svc.req("GET", query, &NAVIGATION, b"");
+        assert_eq!(r.status, 403, "{query}");
+    }
+    let path = format!("/pair?origin={APP_ENCODED}");
+    let refused: [&[(&str, &str)]; 5] = [
+        &[],                                                                                         // no fetch metadata
+        &[("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")],                             // framed
+        &[("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")],                                  // fetched by script
+        &[("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image")],                               // loaded as a picture
+        &[("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"), ("Origin", APP)],          // a form post style request
+    ];
+    for headers in refused {
+        assert_eq!(svc.req("GET", &path, headers, b"").status, 403, "{headers:?}");
+    }
+    let mut wrong_host = NAVIGATION.to_vec();
+    wrong_host.push(("Host", "evil.example"));
+    assert_eq!(svc.req("GET", &path, &wrong_host, b"").status, 421);
+    assert_eq!(svc.req("POST", &path, &[], b"").status, 405);
+    svc.assert_healthy("pairing window rules");
+}
+
+#[test]
+fn only_the_window_itself_can_turn_its_ticket_into_a_token_and_only_once() {
+    let mut svc = paired_service();
+    let ticket = between(&open_window(&svc).body, "TICKET = \"");
+    let body = format!("{{\"ticket\":\"{ticket}\"}}");
+    let own = format!("http://127.0.0.1:{}", svc.port);
+    let attempts: [&[(&str, &str)]; 5] = [
+        &[("Origin", APP), ("Sec-Fetch-Site", "cross-site"), ("Content-Type", "application/json")], // the app page itself
+        &[("Origin", "https://evil.example"), ("Sec-Fetch-Site", "cross-site"), ("Content-Type", "application/json")],
+        &[("Content-Type", "application/json")], // no Origin at all
+        &[("Origin", &own), ("Sec-Fetch-Site", "cross-site"), ("Content-Type", "application/json")],
+        &[("Origin", &own), ("Sec-Fetch-Site", "same-origin"), ("Content-Type", "text/plain")],
+    ];
+    for headers in attempts {
+        let r = svc.req("POST", "/pair/grant", headers, body.as_bytes());
+        assert!(r.status == 403 || r.status == 400, "{headers:?} -> {}", r.status);
+        assert!(!r.body.contains("\"token\""), "{headers:?} got a token");
+    }
+    assert_eq!(grant(&svc, "00000000000000000000000000000000").status, 403, "a wrong ticket");
+    assert_eq!(grant(&svc, "").status, 403);
+
+    // None of that used up the real ticket.
+    let r = grant(&svc, &ticket);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let token = between(&r.body, "\"token\":\"");
+    assert_eq!(token.len(), 32);
+    assert_ne!(token, svc.token, "the app gets its own token, never the page's");
+    assert!(!r.head.contains("access-control-"), "the grant answer is for the window only");
+
+    let again = grant(&svc, &ticket);
+    assert_eq!(again.status, 429, "a second grant straight away: {}", again.body);
+    thread::sleep(Duration::from_millis(2100));
+    assert_eq!(grant(&svc, &ticket).status, 403, "a ticket works once");
+    svc.assert_healthy("tickets");
+}
+
+#[test]
+fn the_paired_page_can_use_the_controls_and_nothing_else() {
+    let mut svc = paired_service();
+    let token = pair(&svc);
+
+    for path in ["/api/controls", "/api/state", "/api/battery"] {
+        let r = app(&svc, "GET", path, &token, "");
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert!(grants_the_app(&r), "{path}: the page could not read the answer");
+        assert!(r.head.contains("vary: origin") && r.head.contains("cross-origin-resource-policy: cross-origin"), "{}", r.head);
+    }
+    let set = app(&svc, "POST", "/api/set", &token, "{\"id\":\"spatial\",\"value\":true}");
+    assert!(set.status == 200 && set.body.contains("switched off") && grants_the_app(&set), "{} {}", set.status, set.body);
+    let throttled = app(&svc, "POST", "/api/set", &token, "{\"id\":\"spatial\",\"value\":false}");
+    assert!(throttled.status == 429 && throttled.body.contains("retry_after_ms") && grants_the_app(&throttled), "{}", throttled.body);
+
+    // The built-in page holds Canal's own token, and quitting is not the web page's business.
+    for (method, path) in [("GET", "/"), ("POST", "/api/quit"), ("POST", "/pair/grant"), ("GET", "/nope")] {
+        let r = app(&svc, method, path, &token, "{}");
+        assert_eq!(r.status, 403, "{method} {path}");
+        assert!(!r.body.contains(&svc.token), "{method} {path} leaked the page token");
+    }
+
+    // The two tokens are not interchangeable.
+    let own = format!("http://127.0.0.1:{}", svc.port);
+    let page_token = svc.token.clone();
+    assert_eq!(app(&svc, "GET", "/api/battery", &page_token, "").status, 401, "page token from the app");
+    assert_eq!(svc.req("GET", "/api/battery", &[("X-Bridge-Token", &token)], b"").status, 401, "app token without an Origin");
+    assert_eq!(svc.req("GET", "/api/battery", &[("Origin", &own), ("X-Bridge-Token", &token)], b"").status, 401, "app token from Canal's origin");
+    assert_eq!(app(&svc, "GET", "/api/battery", "", "").status, 401);
+
+    // Look-alike origins get nothing, even holding the right token.
+    for origin in ["https://evil.example", "https://app.example.evil.com", "https://evilapp.example", "https://APP.example", "https://app.example:8443", "http://app.example", "https://app.example/", "null"] {
+        let r = from_origin(&svc, origin, "GET", "/api/battery", &token, "");
+        assert_eq!(r.status, 403, "{origin}");
+        assert!(!r.head.contains("access-control-"), "{origin} was granted access");
+    }
+    // The right origin with fetch metadata a real cross-site request cannot have.
+    for site in ["same-origin", "none", ""] {
+        let mut headers = vec![("Origin", APP), ("X-Bridge-Token", token.as_str())];
+        if !site.is_empty() {
+            headers.push(("Sec-Fetch-Site", site));
+        }
+        assert_eq!(svc.req("GET", "/api/battery", &headers, b"").status, 403, "Sec-Fetch-Site {site:?}");
+    }
+    assert!(svc.running());
+    svc.assert_healthy("app permissions");
+}
+
+#[test]
+fn preflight_is_answered_only_for_the_paired_page_and_its_routes() {
+    let mut svc = paired_service();
+    let ask = |origin: &str, path: &str, method: &str, extra: &[(&str, &str)]| {
+        let mut headers = vec![("Origin", origin), ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "cors"), ("Access-Control-Request-Method", method)];
+        headers.extend_from_slice(extra);
+        svc.req("OPTIONS", path, &headers, b"")
+    };
+    let wanted = [("Access-Control-Request-Headers", "content-type,x-bridge-token")];
+    for (path, method) in [("/api/controls", "GET"), ("/api/state", "GET"), ("/api/battery", "GET"), ("/api/set", "POST"), ("/api/eq_reset", "POST"), ("/api/unpair", "POST")] {
+        let r = ask(APP, path, method, &wanted);
+        assert_eq!(r.status, 204, "{method} {path}");
+        assert!(grants_the_app(&r), "{path}");
+        assert!(r.head.contains("access-control-allow-methods: get, post") && r.head.contains("access-control-allow-headers: x-bridge-token, content-type"), "{}", r.head);
+        assert!(!r.head.contains("access-control-allow-private-network"), "only when asked");
+        assert!(!r.head.contains("access-control-allow-credentials"), "no cookies, ever");
+    }
+    let private = ask(APP, "/api/set", "POST", &[("Access-Control-Request-Private-Network", "true")]);
+    assert!(private.head.contains("access-control-allow-private-network: true"), "{}", private.head);
+
+    let refused = [
+        ask(APP, "/api/quit", "POST", &wanted),
+        ask(APP, "/pair/grant", "POST", &wanted),
+        ask(APP, "/", "GET", &[]),
+        ask(APP, "/api/set", "DELETE", &wanted),
+        ask(APP, "/api/set", "GET", &wanted),
+        ask(APP, "/api/battery", "POST", &wanted),
+        ask(APP, "/api/set", "POST", &[("Access-Control-Request-Headers", "content-type,authorization")]),
+        ask("https://evil.example", "/api/set", "POST", &wanted),
+    ];
+    for r in &refused {
+        assert_eq!(r.status, 403, "{}", r.head);
+        assert!(!r.head.contains("access-control-"), "a refused preflight granted something: {}", r.head);
+    }
+    svc.assert_healthy("preflights");
+}
+
+#[test]
+fn pairing_again_or_unpairing_ends_the_old_token() {
+    let mut svc = paired_service();
+    let first = pair(&svc);
+    assert_eq!(app(&svc, "GET", "/api/battery", &first, "").status, 200);
+    thread::sleep(Duration::from_millis(2100));
+    let second = pair(&svc);
+    assert_ne!(first, second);
+    assert_eq!(app(&svc, "GET", "/api/battery", &first, "").status, 401, "the old pairing is over");
+    assert_eq!(app(&svc, "GET", "/api/battery", &second, "").status, 200);
+
+    // A stranger cannot unpair the app.
+    assert_eq!(from_origin(&svc, "https://evil.example", "POST", "/api/unpair", &second, "{}").status, 403);
+    assert_eq!(app(&svc, "POST", "/api/unpair", "wrong", "{}").status, 401);
+    assert_eq!(app(&svc, "GET", "/api/battery", &second, "").status, 200);
+
+    let r = app(&svc, "POST", "/api/unpair", &second, "{}");
+    assert!(r.status == 200 && r.body.contains("\"ok\":true"), "{}", r.body);
+    assert_eq!(app(&svc, "GET", "/api/battery", &second, "").status, 401);
+    let tok = svc.token.clone();
+    assert_eq!(svc.req("GET", "/api/battery", &[("X-Bridge-Token", &tok)], b"").status, 200, "Canal's own page is unaffected");
+    svc.assert_healthy("revocation");
 }
