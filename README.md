@@ -68,15 +68,7 @@ few seconds to protect the headset.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    page["Web page"] -- "HTTP, 127.0.0.1 only" --> canal
-    subgraph pc ["Your PC"]
-        canal["Canal"]
-        canal -- "USB HID" --> dongle["Headset dongle"]
-        canal -- "Razer's THX library" --> fx["THX effects in Windows audio"]
-    end
-```
+![The web app talks to Canal, and Canal talks to the headset dongle and to Razer's THX library, all on your PC](docs/img/how-it-works.svg)
 
 Canal listens on your own computer only. The web page asks it to change a setting, and Canal
 passes that to the headset's USB dongle, or to Razer's THX library for the sound and microphone
