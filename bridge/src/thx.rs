@@ -85,6 +85,12 @@ extern "system" {
 /// The only publisher whose library is loaded.
 const PUBLISHER: &str = "Razer USA Ltd.";
 
+/// A file's name without its folder. Messages that reach the web app name the library this way:
+/// the folder holds the Windows user's name, and a bug report has no use for it.
+fn named(path: &Path) -> String {
+    path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
 /// Refuses a library that does not carry a valid Authenticode signature from Razer. This stops a
 /// swapped-in or corrupted file from being loaded into the bridge. Revocation is not checked
 /// online: the bridge never makes network requests.
@@ -93,7 +99,7 @@ fn verify_signed(path: &Path) -> Result<(), String> {
     if publisher == PUBLISHER {
         Ok(())
     } else {
-        Err(format!("refusing to load {}: it is signed by \"{publisher}\", not by {PUBLISHER}", path.display()))
+        Err(format!("refusing to load {}: it is signed by \"{publisher}\", not by {PUBLISHER}", named(path)))
     }
 }
 
@@ -135,9 +141,9 @@ fn publisher_of(path: &Path) -> Result<String, String> {
         (status, name)
     };
     if status != 0 {
-        return Err(format!("refusing to load {}: its digital signature is not valid (trust status {:#x})", path.display(), status as u32));
+        return Err(format!("refusing to load {}: its digital signature is not valid (trust status {:#x})", named(path), status as u32));
     }
-    name.ok_or_else(|| format!("refusing to load {}: its signer cannot be read", path.display()))
+    name.ok_or_else(|| format!("refusing to load {}: its signer cannot be read", named(path)))
 }
 
 /// The display name on the certificate that signed, from a successful verification's state.
@@ -222,12 +228,12 @@ impl Thx {
         // Held open without write or delete sharing until it is loaded, so that the file checked
         // is the file that runs.
         const FILE_SHARE_READ: u32 = 1;
-        let _held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&dll).map_err(|e| format!("cannot open {}: {e}", dll.display()))?;
+        let _held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&dll).map_err(|e| format!("cannot open {}: {e}", named(&dll)))?;
         verify_signed(&dll)?;
         // SAFETY: plain Win32 loader call with a NUL-terminated absolute path that outlives it.
         let lib = unsafe { LoadLibraryExW(wide(&dll).as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if lib.is_null() {
-            return Err(format!("could not load {} (Win32 error {})", dll.display(), unsafe { GetLastError() }));
+            return Err(format!("could not load {} (Win32 error {})", named(&dll), unsafe { GetLastError() }));
         }
         let mut thx = Thx { lib, id: CString::default(), dll_version: String::new() };
         thx.dll_version = thx.call_str0("GetDLLVersion").unwrap_or_default();
@@ -395,5 +401,15 @@ mod tests {
     #[test]
     fn a_missing_file_is_refused() {
         assert!(verify_signed(Path::new(r"C:\definitely\not\here.dll")).is_err());
+    }
+
+    #[test]
+    fn messages_name_the_library_but_not_the_folder_it_is_in() {
+        let path = Path::new(r"C:\Users\someone\AppData\Local\Razer\thxv3native_v1.1.42.1.dll");
+        assert_eq!(named(path), "thxv3native_v1.1.42.1.dll");
+        assert_eq!(named(Path::new(r"C:\")), "");
+        // Whichever way the check fails, what it says holds no folder and no user name.
+        let said = verify_signed(path).unwrap_err();
+        assert!(!said.contains("someone") && !said.contains("Users") && !said.contains(r"C:\"), "{said}");
     }
 }

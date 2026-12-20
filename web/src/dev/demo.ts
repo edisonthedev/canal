@@ -154,7 +154,19 @@ export function demoSession() {
       Object.assign(values, wanted);
       return later<ApplyOutcome>({ ok: true, value: { changed, values: { ...wanted }, errors: {} }, pace: told }, ms);
     },
-    state: () => later<State>({ version: flag("old") ? "0.8.0" : LATEST, battery: battery(), values: { ...values }, errors: {} }, 700),
+    // Canal 0.9.0 says neither its Razer library's version nor Windows'. `?demo&fault` has one
+    // setting that cannot be read, to see what the bug details say then.
+    state: () =>
+      later<State>(
+        {
+          version: flag("old") ? "0.8.0" : LATEST,
+          ...(!flag("old") && { razer: "1.1.42.1", windows: "10.0.26300" }),
+          battery: battery(),
+          values: { ...values },
+          errors: flag("fault") ? { volume: String.raw`could not load C:\Users\jane\AppData\Local\Razer\thx.dll (Win32 error 126) token 0123456789abcdef0123456789abcdef` } : {},
+        },
+        700,
+      ),
     set: (id: string, value: Value) => paced(id, value, 120, () => void (values[id] = value)),
     resetEq: (id: string) => {
       const flat = Array<number>(10).fill(0);

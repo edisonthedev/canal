@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetError, lastError } from "./about";
 import { NotPaired, type Control, type Outcome, type State, type Value } from "./canal";
 import { Headset, type Bridge } from "./headset.svelte.js";
 
@@ -124,6 +125,34 @@ describe("reading", () => {
     bridge.state.mockResolvedValueOnce({ ...START(), version: "1.2.3" });
     await headset.refresh();
     expect(headset.version).toBe("1.2.3");
+  });
+
+  it("keeps the Razer and Windows versions only when they are version numbers", async () => {
+    const { bridge } = canal();
+    const headset = new Headset(bridge, vi.fn());
+    await headset.refresh();
+    // Canal 0.9.0 says neither, and nothing is shown for them.
+    expect(headset.razer).toBeNull();
+    expect(headset.windows).toBeNull();
+    bridge.state.mockResolvedValueOnce({ ...START(), version: "0.10.0", razer: "1.1.42.1", windows: "10.0.26300" });
+    await headset.refresh();
+    expect([headset.razer, headset.windows]).toEqual(["1.1.42.1", "10.0.26300"]);
+    // Anything else in their place is dropped, not shown.
+    bridge.state.mockResolvedValueOnce({ ...START(), razer: String.raw`C:\Users\jane\x.dll`, windows: "10.0\nsecret" });
+    await headset.refresh();
+    expect([headset.razer, headset.windows]).toEqual([null, null]);
+  });
+
+  it("notes what last went wrong, without a folder or a key in it", async () => {
+    forgetError();
+    const { bridge, headset } = await connected();
+    bridge.state.mockResolvedValueOnce(state({}, { volume: String.raw`could not load C:\Users\jane\AppData\x.dll with 0123456789abcdef0123456789abcdef` }));
+    await headset.refresh();
+    expect(lastError()).toBe("could not load [path] with [key]");
+    bridge.set.mockResolvedValueOnce({ ok: false, error: "value out of range" });
+    headset.change(slider, 500);
+    await settle(0);
+    expect(lastError()).toBe("value out of range");
   });
 
   it("fetches the control list again if the first attempt failed", async () => {

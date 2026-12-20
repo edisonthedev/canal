@@ -235,6 +235,40 @@ headset's memory.
 While the ladder is pressing the app sends no profile. The outline round the chosen one empties
 as the wait runs out, the others are dimmed, and a click on one of them only tugs at it.
 
+## About card and bug details
+
+The CANAL name top left opens a small card: Canal's version, the web app's, a link to the
+changelog, "Report a bug" and "Copy details". The card works when nothing is connected, since that
+is when people most need to report something. The web app's version is the commit it was built
+from (`scripts/build-id.mjs`, shown as "dev" without git). Until the project has a `CHANGELOG.md`,
+the changelog link goes to the GitHub releases. "Report a bug" opens a new issue and copies the
+details first, so they can be pasted into it.
+
+The details are plain lines, and a line is left out when it is not known:
+
+```text
+Canal: 0.10.0
+Web app: 1f4cac0
+Razer library: 1.1.42.1
+Windows: 10.0.26300
+Browser: Chrome 131
+Last error: none
+```
+
+Canal supplies the Razer library's and Windows' versions in `GET /api/state` (`razer`, `windows`;
+`razer` only once the engine has loaded). Canal 0.9.0 sends neither, and the card and the details
+then simply omit them. `lib/about.ts` is the one place that decides what may be shown: a version
+must be digits and dots, the browser is reduced to its name and major version, and the last error is
+scrubbed of folders and key-shaped text before it is kept. `about.test.ts` and the bridge's
+`service.rs` try to smuggle a path, a user name, a pairing key and a computer name through.
+
+Canal's own messages name Razer's library by file name only, because its folder holds the Windows
+user's name. A name that stands alone in an error cannot be told from any other word, so keep new
+messages free of them.
+
+In the dev server `?demo&fault` gives one setting a hostile error (a path with a user name, and a
+key), to see that the copied details hold neither.
+
 ## Releasing
 
 1. Set the version in `bridge/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and merge to
@@ -253,7 +287,8 @@ The web app reaches everyone, including people on an older Canal, so anything th
 Canal is hidden there, never shown broken. Ask Canal what it can do rather than comparing
 versions: `GET /api/controls` marks the controls a profile holds with `"profile":true`, and the
 app shows profiles only when it sees one. The version, sent in `GET /api/state` (0.9.0 sends
-none), is for the update notice and for bug reports.
+none), is for the update notice and for bug reports, which also take the Razer library's and
+Windows' versions from the same reply.
 
 Releases are built with the MSVC toolchain, so the installer is made and tested in CI. To build one
 locally you need [Inno Setup](https://jrsoftware.org/isinfo.php):

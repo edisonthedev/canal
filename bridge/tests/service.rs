@@ -1058,6 +1058,35 @@ fn the_version_is_told_to_token_holders_and_nobody_else() {
 }
 
 #[test]
+fn what_canal_says_about_this_computer_is_version_numbers_and_nothing_else() {
+    let mut svc = paired_service();
+    let token = pair(&svc);
+    let r = app(&svc, "GET", "/api/state", &token, "");
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // Windows is always there, as three plain numbers.
+    let windows = r.body.split("\"windows\":\"").nth(1).and_then(|t| t.split('"').next()).unwrap_or("");
+    let numbers: Vec<&str> = windows.split('.').collect();
+    assert!(numbers.len() == 3 && numbers.iter().all(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit())), "{windows:?}");
+    // No device was opened, so there is no Razer library to name.
+    assert!(!r.body.contains("\"razer\""), "{}", r.body);
+
+    // Nothing that identifies the person, the folders or this pairing leaves with it.
+    for secret in [std::env::var("USERNAME").unwrap_or_default(), std::env::var("USERPROFILE").unwrap_or_default(), std::env::var("COMPUTERNAME").unwrap_or_default(), token.clone(), svc.token.clone(), "\\\\".to_string(), "C:".to_string()] {
+        assert!(secret.is_empty() || !r.body.to_lowercase().contains(&secret.to_lowercase()), "the reply holds {secret:?}: {}", r.body);
+    }
+
+    // Asking in odd ways adds nothing: a query string, a body and spoofed values change no field.
+    for path in ["/api/state?razer=C:%5CUsers%5Cx", "/api/state?windows=1.2.3"] {
+        let q = app(&svc, "GET", path, &token, "");
+        assert!(q.body.contains(&format!("\"windows\":\"{windows}\"")) && !q.body.contains("Users") && !q.body.contains("\"razer\""), "{}", q.body);
+    }
+    let posted = app(&svc, "POST", "/api/state", &token, "{\"razer\":\"1.0\",\"windows\":\"0.0.0\"}");
+    assert!(!posted.body.contains("\"razer\"") && !posted.body.contains("0.0.0"), "{} {}", posted.status, posted.body);
+    svc.assert_healthy("asking about this computer");
+}
+
+#[test]
 fn preflight_is_answered_only_for_the_paired_page_and_its_routes() {
     let mut svc = paired_service();
     let ask = |origin: &str, path: &str, method: &str, extra: &[(&str, &str)]| {

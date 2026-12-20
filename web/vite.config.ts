@@ -1,5 +1,6 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig, type Plugin } from "vite";
+import { buildId } from "./scripts/build-id.mjs";
 
 // The paired page is trusted with the headset's settings, so the built site may load only its own
 // files and talk only to Canal. ('self' under connect-src is for fetching the headset model.)
@@ -65,6 +66,9 @@ self.addEventListener("fetch", (event) => {
 export default defineConfig({
   // Relative paths, so the site works under any folder (GitHub Pages serves it from /canal/).
   base: "./",
+  // What the About card calls the web app's version: the commit it was built from. The app updates
+  // for everyone on each merge, so a number kept by hand would only drift.
+  define: { __APP_BUILD__: JSON.stringify(buildId()) },
   plugins: [svelte(), contentSecurityPolicy, offline],
   // The 3D library is one large chunk loaded after the page. `pnpm run size` holds the real budget.
   build: { chunkSizeWarningLimit: 700 },
