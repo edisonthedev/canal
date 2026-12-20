@@ -77,6 +77,23 @@ $first = (Get-Canal).Id
 Invoke-Quietly $Setup
 Assert (Wait-Until { $now = Get-Canal; $now.Count -eq 1 -and $now.Id -ne $first }) 'installing over it replaces the running copy'
 
+# A downloaded copy run from elsewhere holds the port. Setup closes it, under another name too,
+# and leaves alone a program that only has a similar one.
+Get-Canal | Stop-Process -Force
+Assert (Wait-Until { (Get-Canal).Count -eq 0 }) 'the installed copy is stopped'
+$copy = Join-Path $env:RUNNER_TEMP 'canal (1).exe'
+$other = Join-Path $env:RUNNER_TEMP 'canal-other.exe'
+Copy-Item $exe $copy
+Copy-Item "$env:SystemRoot\System32\PING.EXE" $other
+$stray = Start-Process $copy -ArgumentList '--allow-origin', $origin -PassThru
+$unrelated = Start-Process $other -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru
+Assert (Wait-Until { try { (Get-PairStatus $origin) -eq 200 } catch { $false } }) 'a copy from elsewhere is serving'
+Invoke-Quietly $Setup
+Assert ($stray.WaitForExit(10000)) 'setup closes it'
+Assert (Wait-Until { (Get-Canal).Count -eq 1 }) 'and starts the installed one'
+Assert (-not $unrelated.HasExited) 'a program that is not Canal is left running'
+$unrelated | Stop-Process -Force
+
 Invoke-Quietly $Setup '/MERGETASKS=!startup'
 Assert (-not (Get-RunValue)) 'clearing the box removes the sign-in entry'
 Invoke-Quietly $Setup '/MERGETASKS=startup'

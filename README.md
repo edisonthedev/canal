@@ -71,6 +71,9 @@ No Razer files are part of Canal. Without them only battery, sidetone and auto p
 Canal starts when you sign in, unless you clear that box during setup. To remove it, use
 Settings, Apps, Installed apps.
 
+**Updating.** Run the new setup. It closes the running Canal, replaces it and starts it again, so
+you only need to connect the web app once more.
+
 **Stopping and starting.** In the web app, the button at the top right offers **Stop Canal**. To
 start it again, press **Start Canal** in the app (your browser asks first), or open **Canal
 Headset Bridge** from the Start menu.

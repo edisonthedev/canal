@@ -119,6 +119,10 @@ account and, unless you clear the box, adds one value under your account's `Run`
 starts at sign-in. Removing it takes all of that away. It contains no vendor files and downloads
 nothing.
 
+Before installing, setup closes the installed Canal and any other running copy of it on your
+account, since the port only takes one. A copy is recognised by the description inside the file,
+not by its name alone. Removing Canal closes only the installed one.
+
 A link is written by whoever made the page it is on, so Canal is registered as
 `canal.exe --allow-origin <site> --link "<the link>"` and stops reading its command line at
 `--link`. Nothing in a link can become an option, however it is quoted.

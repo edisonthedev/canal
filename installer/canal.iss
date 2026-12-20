@@ -82,23 +82,60 @@ Filename: "{app}\canal.exe"; Parameters: "--allow-origin {#Origin}"; Flags: nowa
 Filename: "{#WebApp}"; Description: "Open Canal"; Flags: postinstall shellexec nowait skipifsilent
 
 [Code]
-{ Stops the Canal that runs from the install folder, and no other. }
-procedure StopCanal();
 var
-  Locator, Service, Found: Variant;
-  Path: String;
-  I: Integer;
+  { The version already installed, or empty on a first install. }
+  Previous: String;
+
+{ Whether a file calls itself Canal. A downloaded copy can have any name. }
+function IsCanal(const Path: String): Boolean;
+var
+  Shell, Item: Variant;
 begin
-  Path := ExpandConstant('{app}\canal.exe');
-  StringChangeEx(Path, '\', '\\', True);
-  StringChangeEx(Path, '''', '\''', True);
+  Result := False;
+  try
+    Shell := CreateOleObject('Shell.Application');
+    Item := Shell.Namespace(ExtractFileDir(Path)).ParseName(ExtractFileName(Path));
+    Result := Item.ExtendedProperty('System.FileDescription') = 'Canal Headset Bridge';
+  except
+    Log('Could not read what ' + Path + ' is: ' + GetExceptionMessage);
+  end;
+end;
+
+{ Goes through the running programs for the installed Canal and, with Others, any copy started
+  from somewhere else, which would keep the port from the new one. Stops them if asked to, and
+  returns where the others are. }
+function EachCanal(Stop, Others: Boolean): String;
+var
+  Locator, Service, Found, Process: Variant;
+  Path: String;
+  I, Stopped: Integer;
+  Installed: Boolean;
+begin
+  Result := '';
+  Stopped := 0;
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\cimv2');
-    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE ExecutablePath = ''' + Path + '''');
-    for I := 0 to Found.Count - 1 do
-      Found.ItemIndex(I).Terminate();
-    if Found.Count > 0 then
+    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name LIKE ''canal%.exe''');
+    for I := 0 to Found.Count - 1 do begin
+      Process := Found.ItemIndex(I);
+      { Another account's programs do not show where they are. }
+      if VarIsNull(Process.ExecutablePath) then
+        continue;
+      Path := Process.ExecutablePath;
+      Installed := CompareText(Path, ExpandConstant('{app}\canal.exe')) = 0;
+      if not Installed then begin
+        if not Others or not IsCanal(Path) then
+          continue;
+        Result := Result + '      ' + ExtractFileDir(Path) + #13#10;
+      end;
+      if Stop then begin
+        Log('Closing ' + Path);
+        Process.Terminate();
+        Stopped := Stopped + 1;
+      end;
+    end;
+    if Stopped > 0 then
       Sleep(500);
   except
     Log('Could not look for a running Canal: ' + GetExceptionMessage);
@@ -116,6 +153,9 @@ end;
 
 function InitializeSetup(): Boolean;
 begin
+  { Where Windows lists installed apps; the number is AppId above. }
+  if not RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{62A84D16-9AFD-486B-B355-9B051657485E}_is1', 'DisplayVersion', Previous) then
+    Previous := '';
   if not HasRazerLibrary() then
     SuppressibleMsgBox('Razer''s THX files were not found for this Windows account.' + #13#10#13#10 +
       'Canal needs them for the sound and microphone settings. Install Razer Synapse and let it set up the headset once; it does not have to stay running.' + #13#10#13#10 +
@@ -124,14 +164,53 @@ begin
   Result := True;
 end;
 
+{ An update has nothing new to agree to or to explain. }
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (Previous <> '') and ((PageID = wpLicense) or (PageID = wpInfoBefore));
+end;
+
+{ Over an installed Canal, the pages that are left say what is about to happen. }
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Verb: String;
+begin
+  if Previous = '' then
+    exit;
+  if Previous = '{#Version}' then
+    Verb := 'Reinstall'
+  else
+    Verb := 'Update';
+  if (CurPageID = wpSelectTasks) or (CurPageID = wpReady) then
+    WizardForm.PageDescriptionLabel.Caption := 'Canal ' + Previous + ' is installed. Setup closes it, installs {#Version} and starts it again.';
+  if CurPageID = wpReady then begin
+    WizardForm.PageNameLabel.Caption := 'Ready to ' + Lowercase(Verb);
+    WizardForm.NextButton.Caption := '&' + Verb;
+  end;
+  if CurPageID = wpFinished then
+    WizardForm.FinishedLabel.Caption := 'Canal {#Version} is installed and running. Open the web app and connect again.';
+end;
+
+{ The last page before installing also names any copy from elsewhere that will be closed. }
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  Others: String;
+begin
+  Result := MemoTasksInfo;
+  Others := EachCanal(False, True);
+  if Others <> '' then
+    Result := Result + NewLine + NewLine + 'Only one Canal can run, so this copy is closed too:' + NewLine + Others;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopCanal();
+  EachCanal(True, True);
   Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  { Removing Canal leaves a copy kept somewhere else alone. }
   if CurUninstallStep = usUninstall then
-    StopCanal();
+    EachCanal(True, False);
 end;
