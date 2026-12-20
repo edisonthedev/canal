@@ -139,6 +139,10 @@ export interface Control {
 export interface State {
   /** Canal's own version. Absent from 0.9.0. */
   version?: string;
+  /** The Razer library's version, once Canal has loaded it. Absent from 0.9.0. */
+  razer?: string;
+  /** The Windows version Canal runs on. Absent from 0.9.0. */
+  windows?: string;
   battery: Battery;
   values: Record<string, Value>;
   errors: Record<string, string>;

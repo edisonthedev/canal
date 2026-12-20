@@ -6,7 +6,8 @@ refuse anything it does not recognise.
 ## What it can and cannot do
 
 It can change the 27 settings in the control table, read the headset's battery and tell a page
-holding a token which version it is. That is the whole surface. It has no code to read microphone audio, open arbitrary files, make outbound
+holding a token its own version, the version of Razer's library it loaded and the Windows version,
+as plain numbers. That is the whole surface. It has no code to read microphone audio, open arbitrary files, make outbound
 network requests or run commands, and Windows is told not to let the process start other programs.
 
 ## Threats and what stops them
@@ -22,6 +23,7 @@ network requests or run commands, and Windows is told not to let the process sta
 | A bad value reaches the hardware | Every value is range-checked, names must come from the engine's own list, and EQ values are limited to plus or minus 12 dB. |
 | A client hammers the headset or audio stack | Every control has a grace time after each change, during which it is not touched again: 80 ms for audio sliders, 150 ms for the equalizer, 500 ms for switches, 800 ms for THX Spatial Audio, 1 s for presets, headset-stored settings and the equalizer reset. Switches and presets share a budget of 12 per 5 seconds, and all changes together are capped at 12 per second. A client that keeps changing things faster than a person using the app does is slowed step by step, then held altogether for 8 seconds, and hammering a hold does not stretch it. After three engine failures in a row the engine is left alone for 10 seconds. A throttled request gets HTTP 429 with `retry_after_ms`. Refused and invalid requests cost nothing, so hammering a control cannot keep it locked. These numbers can be tuned only by whoever starts Canal (`--tune`), only within hard safe ranges, and never while it runs. |
 | A profile carries something it should not | `POST /api/apply` checks every entry first and refuses the whole profile if one is unknown, out of range, listed twice or not allowed in a profile (volume, mutes, headset settings). It is paced by what it moves, so switching non-stop is slowed and then held, and it leaves the engine alone once it has failed three times. |
+| Bug details give something private away | The details a person copies hold three version numbers, the browser's name and major version, and the last error. Canal reports its versions only as digits and dots (anything else is dropped, whatever the library or system returns), and names Razer's library by file name, never by folder. The web app checks every version again and scrubs the error before it keeps it: folders, anything shaped like a key, and line breaks are removed. Nothing is sent anywhere. The person copies the text, or opens the issue form, themselves. |
 | A bug or hostile request writes something dangerous to the headset | Only three commands can ever be sent (battery read, auto power-off, sidetone), each with limits, enforced in one place. There is no firmware, wireless pairing, reset or generic write. |
 | A tampered or swapped Razer library is loaded | The library must carry a valid signature from Razer USA Ltd. It cannot be changed between the check and the load, and it is loaded from its own folder and System32 only. |
 | The bridge is exploited and used to run something | Child-process creation is disabled, remote and low-integrity images are blocked, and legacy extension points are off. |
@@ -141,6 +143,11 @@ attestation. They are not code signed yet.
   by navigation and only for the named site; a ticket works once and only from the window;
   look-alike origins, swapped tokens and unlisted routes are refused; a new pairing or an unpair
   ends the old token; only a paired page holding the token can stop Canal.
+- What Canal says about the machine: only three plain numbers, checked against the real program
+  (no folder, user name, computer name or pairing key anywhere in the reply, and nothing a request
+  sends changes it). A hostile library version is dropped, and the library's file name appears in
+  errors without its folder. In the web app, folders and keys are removed from the last error
+  whatever shape they come in, and a version that is not a version is not shown.
 - Options placed after `--link` are ignored, and on a clean machine a `canal:` link starts the
   installed Canal.
 - Raw hostile requests against the running program: forged `Host` and `Origin` headers, guessed

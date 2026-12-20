@@ -4,6 +4,8 @@
   import { prefersReducedMotion } from "svelte/motion";
   import { fade, fly } from "svelte/transition";
   import { CANAL, CanalClient, NotPaired, PairingError, isReachable, pair, type Battery, type PairingFailure } from "./lib/canal";
+  import About from "./lib/About.svelte";
+  import { noteError } from "./lib/about";
   import Control from "./lib/Control.svelte";
   import { HOLDING, Headset, type Bridge } from "./lib/headset.svelte.js";
   import Icon from "./lib/Icon.svelte";
@@ -138,6 +140,7 @@
   function fail(error: unknown) {
     if (error instanceof NotPaired) forget();
     message = explain(error);
+    noteError(message);
   }
 
   async function attach(session: Session) {
@@ -213,8 +216,8 @@
   }
 
   function keys(event: KeyboardEvent) {
-    // Escape closes the menu first, if it is up.
-    if (event.key === "Escape" && !event.defaultPrevented && open && !document.querySelector(".leave:popover-open")) void close();
+    // Escape closes a card that is up first (the browser does that), and the menu only after.
+    if (event.key === "Escape" && !event.defaultPrevented && open && !document.querySelector(":popover-open")) void close();
   }
 </script>
 
@@ -229,7 +232,7 @@
   {/if}
 
   <header>
-    <span class="brand">canal</span>
+    <About {headset} />
     {#if headset}
       <div class="actions" in:fade={{ duration: 300 * move }}>
         {#if headset.battery && screen === "ready"}
@@ -390,13 +393,6 @@
 
   header > * {
     pointer-events: auto;
-  }
-
-  .brand {
-    font-size: 0.95rem;
-    font-weight: 600;
-    letter-spacing: 0.32em;
-    text-transform: uppercase;
   }
 
   .actions {

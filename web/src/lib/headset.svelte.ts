@@ -14,6 +14,7 @@
  * untrue marks it stale, and it is all read again as soon as that is possible.
  */
 
+import { noteError, plainVersion } from "./about";
 import { NotPaired, type Answer, type Battery, type CanalClient, type Control, type Pace, type Value } from "./canal";
 import { UNREPORTED } from "./version";
 
@@ -32,6 +33,9 @@ export class Headset {
   battery = $state.raw<Battery | null>(null);
   /** The version of the Canal being talked to; `null` until it has been read. */
   version = $state<string | null>(null);
+  /** The Razer library's and Windows' versions, when this Canal says them (0.9.0 does not). */
+  razer = $state<string | null>(null);
+  windows = $state<string | null>(null);
   values =$state<Record<string, Value>>({});
   errors = $state<Record<string, string>>({});
   locked = $state<Record<string, boolean>>({});
@@ -145,6 +149,10 @@ export class Headset {
         const state = await this.#bridge.state();
         if (this.#closed) return;
         this.version = state.version ?? UNREPORTED;
+        this.razer = plainVersion(state.razer);
+        this.windows = plainVersion(state.windows);
+        const unread = Object.values(state.errors).find(Boolean);
+        if (unread) noteError(unread);
         this.battery = state.battery;
         this.reachable = true;
         for (const { id } of this.controls) {
@@ -201,6 +209,7 @@ export class Headset {
         this.#confirmed.set(id, outcome.value);
       } else {
         this.errors[id] = outcome.error;
+        noteError(outcome.error);
         wait = outcome.retry_after_ms ?? wait;
       }
     } catch (error) {
@@ -231,7 +240,10 @@ export class Headset {
     try {
       const outcome = await this.#offer(() => this.#bridge.apply(values));
       if (!outcome) return "";
-      if (!outcome.ok) return outcome.error;
+      if (!outcome.ok) {
+        noteError(outcome.error);
+        return outcome.error;
+      }
       const { value } = outcome;
       for (const [id, held] of Object.entries(value.values)) {
         this.values[id] = held;
@@ -239,6 +251,8 @@ export class Headset {
       }
       for (const id of ids) this.errors[id] = value.errors[id] ?? "";
       const failed = this.controls.filter((control) => value.errors[control.id]).map((control) => control.label);
+      const why = Object.values(value.errors).find(Boolean);
+      if (why) noteError(why);
       return failed.length ? `Not applied: ${failed.join(", ")}` : "";
     } catch (error) {
       // Lowered before the look below, which does nothing while a profile is being applied.
@@ -249,6 +263,7 @@ export class Headset {
         return "";
       }
       void this.#look();
+      noteError(UNREACHABLE);
       return UNREACHABLE;
     } finally {
       this.applying = false;
@@ -308,6 +323,7 @@ export class Headset {
         }
       } else {
         this.errors[id] = outcome.error;
+        noteError(outcome.error);
         wait = outcome.retry_after_ms ?? wait;
         this.#pending.delete(id);
         this.#revert(id);
@@ -350,6 +366,7 @@ export class Headset {
   #report(id: string, error: unknown): void {
     if (error instanceof NotPaired) return this.#lost(error);
     this.errors[id] = UNREACHABLE;
+    noteError(UNREACHABLE);
     // Ask again at once, so a Canal that has gone is noticed now and not at the next check.
     this.#unanswered++;
     this.#stale = true;
