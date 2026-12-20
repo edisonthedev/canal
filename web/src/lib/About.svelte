@@ -63,6 +63,9 @@
   .mark {
     position: relative;
     display: inline-flex;
+    /* The header lets clicks through to the headset and turns them back on for its own children, but
+       that rule is scoped to the app and does not reach this component. */
+    pointer-events: auto;
   }
 
   .brand {
