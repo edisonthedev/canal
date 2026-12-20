@@ -134,6 +134,9 @@
     border: 1px solid var(--line-strong);
     border-radius: var(--radius);
     box-shadow: 0 0.8rem 2.4rem rgb(0 0 0 / 45%);
+    /* It is drawn above the page but still sits inside the header in the markup, and inherits its
+       "no clicks" from there. */
+    pointer-events: auto;
     opacity: 0;
     translate: 0 -0.3rem;
     transition:
