@@ -15,6 +15,7 @@
  */
 
 import { NotPaired, type Battery, type CanalClient, type Control, type Pace, type Value } from "./canal";
+import { UNREPORTED } from "./version";
 
 export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq" | "battery">;
 
@@ -27,7 +28,9 @@ const AWAY_MS = 30_000;
 export class Headset {
   controls = $state.raw<Control[]>([]);
   battery = $state.raw<Battery | null>(null);
-  values = $state<Record<string, Value>>({});
+  /** The version of the Canal being talked to; `null` until it has been read. */
+  version = $state<string | null>(null);
+  values =$state<Record<string, Value>>({});
   errors = $state<Record<string, string>>({});
   locked = $state<Record<string, boolean>>({});
   resetting = $state<Record<string, boolean>>({});
@@ -129,6 +132,7 @@ export class Headset {
         const before = new Map(this.#edits);
         const state = await this.#bridge.state();
         if (this.#closed) return;
+        this.version = state.version ?? UNREPORTED;
         this.battery = state.battery;
         this.reachable = true;
         for (const { id } of this.controls) {

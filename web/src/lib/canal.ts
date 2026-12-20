@@ -135,6 +135,8 @@ export interface Control {
 }
 
 export interface State {
+  /** Canal's own version. Absent from 0.9.0. */
+  version?: string;
   battery: Battery;
   values: Record<string, Value>;
   errors: Record<string, string>;

@@ -5,8 +5,8 @@ refuse anything it does not recognise.
 
 ## What it can and cannot do
 
-It can change the 27 settings in the control table and read the headset's battery. That is the
-whole surface. It has no code to read microphone audio, open arbitrary files, make outbound
+It can change the 27 settings in the control table, read the headset's battery and tell a page
+holding a token which version it is. That is the whole surface. It has no code to read microphone audio, open arbitrary files, make outbound
 network requests or run commands, and Windows is told not to let the process start other programs.
 
 ## Threats and what stops them

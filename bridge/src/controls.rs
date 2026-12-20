@@ -669,7 +669,9 @@ impl App {
                 Err(e) => errors.push(format!("{}:{}", json::quote(c.id), json::quote(&e))),
             }
         }
-        format!("{{\"battery\":{battery},\"values\":{{{}}},\"errors\":{{{}}}}}", values.join(","), errors.join(","))
+        // The version is how the web app tells an old Canal from a current one. 0.9.0 sends none.
+        let version = json::quote(env!("CARGO_PKG_VERSION"));
+        format!("{{\"version\":{version},\"battery\":{battery},\"values\":{{{}}},\"errors\":{{{}}}}}", values.join(","), errors.join(","))
     }
 }
 

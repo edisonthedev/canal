@@ -218,6 +218,13 @@ Its nodes may only be moved, not turned or scaled, which the trim relies on. It 
 2. Tag that commit `v<version>` and push the tag.
 3. The release workflow tests and builds Canal, installs and removes the installer on a clean
    machine, and drafts a release. Read the draft, then publish it.
+4. Once it is published, set `LATEST` in `web/src/lib/version.ts` to the new version and merge.
+   That is what shows "Update Canal" to everyone on an older one, so never do it before the
+   download exists.
+
+The web app reaches everyone, including people on an older Canal. Canal sends its version in
+`GET /api/state` (0.9.0 sends none). Anything that needs a newer Canal is hidden when
+`headset.version` is older, never shown broken.
 
 Releases are built with the MSVC toolchain, so the installer is made and tested in CI. To build one
 locally you need [Inno Setup](https://jrsoftware.org/isinfo.php):

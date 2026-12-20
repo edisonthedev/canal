@@ -5,6 +5,7 @@
  */
 
 import type { Control, Outcome, State, Value } from "../lib/canal";
+import { LATEST } from "../lib/version";
 
 const SOUND = "Sound";
 const MIC = "Microphone";
@@ -114,7 +115,7 @@ function ladder() {
 
 const later = <T>(result: T, ms: number) => new Promise<T>((resolve) => setTimeout(() => resolve(result), ms));
 
-/** `?demo&off` shows the app with the pretend headset switched off. */
+/** `?demo&off` shows the app with the pretend headset switched off, `?demo&old` with an old Canal. */
 export function demoSession() {
   const pace = ladder();
   const heavy = (id: string) => {
@@ -135,7 +136,7 @@ export function demoSession() {
   return {
     battery: () => later(battery(), 200),
     controls: () => later(CONTROLS.map((control) => ({ ...control, ...(heavy(control.id) && { heavy: true }) })), 60),
-    state: () => later<State>({ battery: battery(), values: { ...values }, errors: {} }, 700),
+    state: () => later<State>({ version: new URLSearchParams(location.search).has("old") ? "0.8.0" : LATEST, battery: battery(), values: { ...values }, errors: {} }, 700),
     set: (id: string, value: Value) => paced(id, value, 120, () => void (values[id] = value)),
     resetEq: (id: string) => {
       const flat = Array<number>(10).fill(0);

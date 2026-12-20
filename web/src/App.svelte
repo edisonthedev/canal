@@ -10,6 +10,7 @@
   import { arrange, sectionKey } from "./lib/layout";
   import { PARTS } from "./lib/parts";
   import Stage from "./lib/Stage.svelte";
+  import { DOWNLOAD, LATEST, isOlder } from "./lib/version";
   import { activeEffects } from "./scene/effects-map";
   import type { Part } from "./scene/motion";
   import { forgetToken, rememberToken, savedToken } from "./lib/remember";
@@ -39,6 +40,7 @@
 
   /** The headset is drawn only when there is one to control; otherwise the power sign says why not. */
   const screen = $derived(!headset ? "disconnected" : !headset.reachable ? "unreachable" : headset.present === null ? "checking" : headset.present ? "ready" : "off");
+  const outdated = $derived(!!headset?.version && isOlder(headset.version, LATEST));
   const current = $derived(PARTS.find((p) => p.part === open));
   const sections = $derived(headset && current ? arrange(headset.controls.filter((control) => control.group === current.group)) : []);
   const effects = $derived(headset ? activeEffects(headset.values) : []);
@@ -342,6 +344,11 @@
         </div>
       {/key}
     </aside>
+  {/if}
+
+  <!-- Out of the way at the foot of the page, and gone while a menu has the room. -->
+  {#if outdated && !open}
+    <a class="update" href={DOWNLOAD} target="_blank" rel="noreferrer" title="A newer Canal is available" transition:fade={{ duration: 300 * move }}>Update Canal</a>
   {/if}
 
   {#if message}
@@ -774,6 +781,36 @@
     to {
       background-position: -150% 0;
     }
+  }
+
+  .update {
+    position: absolute;
+    bottom: 0.9rem;
+    left: 50%;
+    translate: -50% 0;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.8rem;
+    font-size: 0.8rem;
+    color: var(--dim);
+    text-decoration: none;
+    white-space: nowrap;
+    border-radius: 10px;
+    transition: color 0.18s ease, background 0.18s ease;
+  }
+
+  .update::before {
+    content: "";
+    width: 0.4rem;
+    height: 0.4rem;
+    background: var(--accent);
+    border-radius: 50%;
+  }
+
+  .update:hover {
+    color: var(--text);
+    background: rgb(255 255 255 / 5%);
   }
 
   .message {

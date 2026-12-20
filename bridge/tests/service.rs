@@ -989,6 +989,32 @@ fn the_paired_page_can_use_the_controls_and_nothing_else() {
 }
 
 #[test]
+fn the_version_is_told_to_token_holders_and_nobody_else() {
+    let mut svc = paired_service();
+    let token = pair(&svc);
+    let field = format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"));
+
+    let r = app(&svc, "GET", "/api/state", &token, "");
+    assert!(r.status == 200 && r.body.contains(&field), "{} {}", r.status, r.body);
+    let own = svc.req("GET", "/api/state", &[("X-Bridge-Token", &svc.token)], b"");
+    assert!(own.body.contains(&field), "{}", own.body);
+
+    let refused = [
+        app(&svc, "GET", "/api/state", "", ""),
+        app(&svc, "GET", "/api/state", &"0".repeat(32), ""),
+        from_origin(&svc, "https://evil.example", "GET", "/api/state", &token, ""),
+        svc.get("/api/state"),
+        svc.get("/"),
+        open_window(&svc),
+        svc.req("OPTIONS", "/api/state", &[("Origin", APP), ("Access-Control-Request-Method", "GET")], b""),
+    ];
+    for r in refused {
+        assert!(!r.body.contains(&field), "{} {}", r.status, r.body);
+    }
+    svc.assert_healthy("asking for the version");
+}
+
+#[test]
 fn preflight_is_answered_only_for_the_paired_page_and_its_routes() {
     let mut svc = paired_service();
     let ask = |origin: &str, path: &str, method: &str, extra: &[(&str, &str)]| {
