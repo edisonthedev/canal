@@ -59,6 +59,17 @@ describe("reading", () => {
     expect(headset.errors.volume).toBe("headset is off");
   });
 
+  it("takes a Canal that reports no version to be 0.9.0", async () => {
+    const { bridge } = canal();
+    const headset = new Headset(bridge, vi.fn());
+    expect(headset.version).toBeNull();
+    await headset.refresh();
+    expect(headset.version).toBe("0.9.0");
+    bridge.state.mockResolvedValueOnce({ ...START(), version: "1.2.3" });
+    await headset.refresh();
+    expect(headset.version).toBe("1.2.3");
+  });
+
   it("fetches the control list again if the first attempt failed", async () => {
     const { bridge } = canal();
     bridge.controls.mockRejectedValueOnce(new TypeError("failed to fetch"));
