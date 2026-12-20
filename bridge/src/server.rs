@@ -374,7 +374,7 @@ fn ask(ctx: &Ctx, job: Job) -> Answer {
     if ctx.tx.send(Msg { job, reply: rtx }).is_err() {
         return (200, error_body("bridge worker stopped"));
     }
-    // A profile moves many settings, one after another, so it is given longer than a single one.
+    // Long enough for a profile, which moves many settings one after another.
     rrx.recv_timeout(Duration::from_secs(45)).unwrap_or_else(|_| (200, error_body("timed out talking to the headset")))
 }
 

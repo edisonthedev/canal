@@ -154,7 +154,9 @@ export interface Pace {
 }
 
 /** `retry_after_ms` is only present when Canal is pacing us: the same change will work then. */
-export type Outcome = ({ ok: true; value: Value } | { ok: false; error: string; retry_after_ms?: number }) & { pace?: Pace };
+export type Answer<T> = ({ ok: true; value: T } | { ok: false; error: string; retry_after_ms?: number }) & { pace?: Pace };
+
+export type Outcome = Answer<Value>;
 
 /** What applying a profile did: what moved, what is held now, and why anything could not be. */
 export interface Applied {
@@ -163,7 +165,7 @@ export interface Applied {
   errors: Record<string, string>;
 }
 
-export type ApplyOutcome = ({ ok: true; value: Applied } | { ok: false; error: string; retry_after_ms?: number }) & { pace?: Pace };
+export type ApplyOutcome = Answer<Applied>;
 
 export class CanalClient {
   readonly #token: string;

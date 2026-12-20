@@ -117,17 +117,14 @@ function ladder() {
 const later = <T>(result: T, ms: number) => new Promise<T>((resolve) => setTimeout(() => resolve(result), ms));
 
 const flag = (name: string) => new URLSearchParams(location.search).has(name);
-const old = () => flag("old");
 
 const inProfile = (control: Control) => control.group !== HEADSET && !["volume", "mute", "mic_mute"].includes(control.id);
 
 /** `?demo&off` shows the app with the pretend headset switched off, `?demo&old` with an old Canal. */
 export function demoSession() {
   const pace = ladder();
-  const heavy = (id: string) => {
-    const kind = CONTROLS.find((control) => control.id === id)?.kind;
-    return kind === "toggle" || kind === "choice" || id === "sidetone" || id.startsWith("auto_off");
-  };
+  const kindOf = (id: string) => CONTROLS.find((control) => control.id === id)?.kind;
+  const heavy = (id: string) => kindOf(id) === "toggle" || kindOf(id) === "choice" || id === "sidetone" || id.startsWith("auto_off");
   const paced = (id: string, value: Value, ms: number, apply: () => void) => {
     const { refused, pace: told } = pace(heavy(id));
     if (refused !== undefined) return later<Outcome>({ ok: false, error: "slowed", retry_after_ms: refused, pace: told }, 20);
@@ -136,28 +133,28 @@ export function demoSession() {
   };
   // Read each time, so the address can be changed to switch it off and on while the app is open.
   const battery = () => {
-    const on = !new URLSearchParams(location.search).has("off");
+    const on = !flag("off");
     return { connected: on, percent: on ? 78 : null, charge: "discharging", millivolts: on ? 3900 : 0 };
   };
   return {
     battery: () => later(battery(), 200),
     // Canal 0.9.0 (`?demo&old`) marks nothing as part of a profile.
-    controls: () => later(CONTROLS.map((control) => ({ ...control, ...(heavy(control.id) && { heavy: true }), ...(!old() && inProfile(control) && { profile: true }) })), 60),
+    controls: () => later(CONTROLS.map((control) => ({ ...control, ...(heavy(control.id) && { heavy: true }), ...(!flag("old") && inProfile(control) && { profile: true }) })), 60),
     apply: (wanted: Record<string, Value>) => {
       const changed = Object.keys(wanted).filter((id) => JSON.stringify(values[id]) !== JSON.stringify(wanted[id]));
-      // About as long as Canal takes: presets and Spatial Audio settle for a second each.
+      // About as long as Canal takes: presets settle for a second each, Spatial Audio a little less.
       // `?demo&slow` drags it out, to see a delay.
-      const settling = changed.filter((id) => id === "preset" || id === "mic_preset" || id === "spatial").length;
+      const presets = changed.filter((id) => kindOf(id) === "choice").length;
+      const settling = presets + (changed.includes("spatial") ? 1 : 0);
       const ms = flag("slow") ? 8000 : 40 + changed.length * 120 + settling * 880;
       // Weighed as Canal weighs it: by what it moves.
-      const presets = changed.filter((id) => id === "preset" || id === "mic_preset").length;
       const weight = changed.length ? 1.5 + presets * 1.5 + (settling - presets) + (changed.length - settling) * 0.1 : 0;
       const { refused, pace: told } = weight ? pace(true, weight, ms) : { refused: undefined, pace: undefined };
       if (refused !== undefined) return later<ApplyOutcome>({ ok: false, error: "slowed", retry_after_ms: refused, pace: told }, 20);
       Object.assign(values, wanted);
       return later<ApplyOutcome>({ ok: true, value: { changed, values: { ...wanted }, errors: {} }, pace: told }, ms);
     },
-    state: () => later<State>({ version: old() ? "0.8.0" : LATEST, battery: battery(), values: { ...values }, errors: {} }, 700),
+    state: () => later<State>({ version: flag("old") ? "0.8.0" : LATEST, battery: battery(), values: { ...values }, errors: {} }, 700),
     set: (id: string, value: Value) => paced(id, value, 120, () => void (values[id] = value)),
     resetEq: (id: string) => {
       const flat = Array<number>(10).fill(0);

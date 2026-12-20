@@ -80,8 +80,12 @@ impl Limits {
 
     /// What one such change adds to the heat: more for those that take a full second to apply.
     fn weight(&self) -> f64 {
-        if self.settle >= Duration::from_secs(1) { 1.5 } else { 1.0 }
+        weight_of(self.settle)
     }
+}
+
+fn weight_of(settle: Duration) -> f64 {
+    if settle >= Duration::from_secs(1) { 1.5 } else { 1.0 }
 }
 
 /// The equalizer reset is a heavier operation than a single band change, so it has its own pace.
@@ -89,16 +93,26 @@ fn eq_reset_limits() -> Limits {
     Limits { settle: tuning::get().eq_reset(), discrete: true, hid: false }
 }
 
+/// The name a profile is paced under, next to the controls'.
+const PROFILE: &str = "profile";
+
 /// Applying a profile is admitted as one switch, and the next one waits this long after it has
 /// finished. What it adds to the heat depends on what it turns out to move: see `profile_heat`.
 fn profile_limits() -> Limits {
     Limits { settle: tuning::get().switch(), discrete: true, hid: false }
 }
 
+fn is_preset(c: &Control) -> bool {
+    matches!(c.kind, Kind::Choice)
+}
+
 /// Presets and Spatial Audio reload the effect chain.
 fn reloads(c: &Control) -> bool {
-    matches!(c.kind, Kind::Choice) || c.id == "spatial"
+    is_preset(c) || c.id == "spatial"
 }
+
+/// The pause after a change, before it is read back.
+const READ_BACK: Duration = Duration::from_millis(120);
 
 /// What a slider or equalizer change adds to the heat. Heavier changes add 1 or more.
 const SLIDER_HEAT: f64 = 0.1;
@@ -111,8 +125,7 @@ fn profile_heat(moved: impl Fn(&str) -> bool) -> f64 {
     if parts.is_empty() {
         return 0.0;
     }
-    let switch = Limits { settle: tuning::get().preset(), ..profile_limits() };
-    switch.weight() + parts.iter().sum::<f64>()
+    weight_of(tuning::get().preset()) + parts.iter().sum::<f64>()
 }
 
 /// How hard the ladder is pressing, for a client to show.
@@ -264,8 +277,7 @@ impl Governor {
             self.switches.push_back(now);
         }
         self.recent.push_back(now);
-        self.last.retain(|(i, _)| *i != id);
-        self.last.push((id, now));
+        self.touch_at(id, now);
         Ok(())
     }
 
@@ -292,20 +304,20 @@ impl Governor {
         }
     }
 
+    /// Admits a profile as one switch. `applied_at` adds its heat once it has run.
+    fn admit_profile_at(&mut self, now: Instant) -> Result<(), Fail> {
+        self.allow_at(PROFILE, profile_limits(), now)
+    }
+
     /// Settles up for a profile once it has run and it is known what it moved.
     fn applied_at(&mut self, heat: f64, asked: Instant, done: Instant) {
         if heat > 0.0 {
-            self.touch_at("profile", done);
+            self.touch_at(PROFILE, done);
             self.heat_at(true, heat, asked, done);
         }
     }
 
-    /// Starts a control's grace time for a change that did not come through `admit` on its own:
-    /// one of the settings a profile moved.
-    fn touch(&mut self, id: &'static str) {
-        self.touch_at(id, Instant::now());
-    }
-
+    /// Starts a control's grace time from `at`.
     fn touch_at(&mut self, id: &'static str, at: Instant) {
         self.last.retain(|(i, _)| *i != id);
         self.last.push((id, at));
@@ -366,6 +378,10 @@ pub struct Control {
     pub label: &'static str,
     pub kind: Kind,
     src: Src,
+}
+
+fn find_control(id: &str) -> Result<&'static Control, &'static str> {
+    CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")
 }
 
 const fn toggle(id: &'static str, group: &'static str, label: &'static str, get: &'static str, set: &'static str) -> Control {
@@ -445,7 +461,7 @@ fn profile_steps(values: &Json) -> Result<Vec<(&'static Control, &Json)>, String
         return Err("the profile is empty".into());
     }
     for (i, (id, v)) in items.iter().enumerate() {
-        let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
+        let c = find_control(id)?;
         if !in_profile(c) {
             return Err(format!("{} is not part of a profile", c.id));
         }
@@ -454,7 +470,7 @@ fn profile_steps(values: &Json) -> Result<Vec<(&'static Control, &Json)>, String
         }
         validate(c, v).map_err(|e| format!("{}: {e}", c.id))?;
     }
-    let is_preset = |c: &Control| matches!(c.kind, Kind::Choice);
+
     let ordered = CONTROLS.iter().filter(|c| is_preset(c)).chain(CONTROLS.iter().filter(|c| !is_preset(c)));
     Ok(ordered.filter_map(|c| items.iter().find(|(id, _)| id == c.id).map(|(_, v)| (c, v))).collect())
 }
@@ -474,6 +490,8 @@ fn holds(c: &Control, current: &str, wanted: &Json) -> bool {
         },
     }
 }
+
+const RESTING: &str = "the audio engine is resting after repeated errors";
 
 /// What applying a profile needs from the device, so that its order can be tested without one.
 trait Engine {
@@ -519,7 +537,7 @@ fn run_profile(engine: &mut impl Engine, steps: &[(&'static Control, &Json)]) ->
         match engine.read(c) {
             Ok(current) if holds(c, &current, wanted) => done.keep(c.id, Ok(current)),
             // A setting that cannot be read is still written: writing re-attaches to the device.
-            _ if engine.resting() => done.errors.push((c.id, "the audio engine is resting after repeated errors".into())),
+            _ if engine.resting() => done.errors.push((c.id, RESTING.into())),
             _ => match engine.write(c, wanted) {
                 Ok(()) => {
                     done.changed.push(c.id);
@@ -531,7 +549,7 @@ fn run_profile(engine: &mut impl Engine, steps: &[(&'static Control, &Json)]) ->
     }
     // Changing other settings can make the engine rename the preset in use.
     if !done.changed.is_empty() {
-        for &(c, _) in steps.iter().filter(|(c, _)| matches!(c.kind, Kind::Choice)) {
+        for &(c, _) in steps.iter().filter(|(c, _)| is_preset(c)) {
             if let Ok(v) = engine.read(c) {
                 done.keep(c.id, Ok(v));
             }
@@ -542,6 +560,10 @@ fn run_profile(engine: &mut impl Engine, steps: &[(&'static Control, &Json)]) ->
 
 impl Engine for App {
     fn read(&mut self, c: &Control) -> Result<String, String> {
+        // While the engine is left alone, do not try to attach to it again for every setting.
+        if self.thx.is_none() && self.governor.resting() {
+            return Err(RESTING.into());
+        }
         self.get_thx(c)
     }
 
@@ -549,9 +571,9 @@ impl Engine for App {
         let applied = self.apply_thx(c, v);
         self.governor.settled(false, &applied);
         applied?;
-        self.governor.touch(c.id);
+        self.governor.touch_at(c.id, Instant::now());
         // Give a reload its full time before going on.
-        sleep(if reloads(c) { limits(c).settle } else { Duration::from_millis(120) });
+        sleep(if reloads(c) { limits(c).settle } else { READ_BACK });
         Ok(())
     }
 
@@ -746,7 +768,7 @@ impl App {
 
     /// Applies a value, then returns the value read back (what the headset really holds now).
     pub fn set(&mut self, id: &str, v: &Json) -> Result<String, Fail> {
-        let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
+        let c = find_control(id)?;
         // A wrong value is refused before the governor, so a stream of bad requests cannot use up
         // a control's grace time or the shared budget, and never reaches a device either.
         validate(c, v)?;
@@ -755,7 +777,7 @@ impl App {
         let applied = if l.hid { self.set_hid(c, v) } else { self.apply_thx(c, v) };
         self.governor.settled(l.hid, &applied);
         applied?;
-        sleep(Duration::from_millis(120));
+        sleep(READ_BACK);
         Ok(self.get(c)?)
     }
 
@@ -774,13 +796,13 @@ impl App {
 
     /// Resets the equalizer for the control (only where the engine has a reset).
     pub fn reset_eq(&mut self, id: &str) -> Result<String, Fail> {
-        let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
+        let c = find_control(id)?;
         let Src::Eq { reset: Some(f), .. } = &c.src else { return Err("this equalizer has no reset".into()) };
         self.governor.admit("eq_reset", eq_reset_limits())?;
         let done = self.thx().and_then(|t| t.call_bool(f)).and_then(|ok| if ok { Ok(()) } else { Err("the THX engine rejected the reset".to_string()) });
         self.governor.settled(false, &done);
         done?;
-        sleep(Duration::from_millis(120));
+        sleep(READ_BACK);
         Ok(self.get(c)?)
     }
 
@@ -789,10 +811,14 @@ impl App {
     pub fn apply(&mut self, values: &Json) -> Result<String, Fail> {
         let steps = profile_steps(values)?;
         let asked = Instant::now();
-        self.governor.allow_at("profile", profile_limits(), asked)?;
+        self.governor.admit_profile_at(asked)?;
         // Without an engine there is one reason for everything: say it once.
         let ready = self.thx().map(|_| ());
-        self.governor.settled(false, &ready);
+        // Only a failure counts here. An engine already attached has not been asked to do
+        // anything yet, so it must not clear the run of failures that rests it.
+        if ready.is_err() {
+            self.governor.settled(false, &ready);
+        }
         ready?;
         let done = run_profile(self, &steps);
         let heat = profile_heat(|id| done.changed.contains(&id) || done.errors.iter().any(|(failed, _)| *failed == id));

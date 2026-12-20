@@ -217,6 +217,24 @@ keep these names, which `src/scene/model.test.ts` verifies:
 
 Its nodes may only be moved, not turned or scaled, which the trim relies on. It faces +z with y up, is about 2.2 units tall, and the wearer's left (the mic) is +x.
 
+## Profiles
+
+A profile is a named set of sound and microphone settings kept in the browser's local storage.
+`POST /api/apply` takes `{"values":{id: value}}` and answers with what changed, what each of
+those settings now holds, and any it could not apply:
+
+```json
+{"ok":true,"value":{"changed":["preset"],"values":{"preset":"Music"},"errors":{}}}
+```
+
+The whole profile is checked before anything is touched. Presets are applied first, because
+choosing one replaces other settings, then only what differs. Headset volume, both mutes and the
+headset's own settings are never part of one, so applying a profile writes nothing to the
+headset's memory.
+
+While the ladder is pressing the app sends no profile. The outline round the chosen one empties
+as the wait runs out, the others are dimmed, and a click on one of them only tugs at it.
+
 ## Releasing
 
 1. Set the version in `bridge/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and merge to
@@ -236,24 +254,6 @@ Canal is hidden there, never shown broken. Ask Canal what it can do rather than 
 versions: `GET /api/controls` marks the controls a profile holds with `"profile":true`, and the
 app shows profiles only when it sees one. The version, sent in `GET /api/state` (0.9.0 sends
 none), is for the update notice and for bug reports.
-
-## Profiles
-
-A profile is a named set of sound and microphone settings kept in the browser's local storage.
-`POST /api/apply` takes `{"values":{id: value}}` and answers with what changed, what each of
-those settings now holds, and any it could not apply:
-
-```json
-{"ok":true,"value":{"changed":["preset"],"values":{"preset":"Music"},"errors":{}}}
-```
-
-The whole profile is checked before anything is touched. Presets are applied first, because
-choosing one replaces other settings, then only what differs. Headset volume, both mutes and the
-headset's own settings are never part of one, so applying a profile writes nothing to the
-headset's memory.
-
-While the ladder is pressing the app sends no profile. The outline round the chosen one empties
-as the wait runs out, the others are dimmed, and a click on one of them only tugs at it.
 
 Releases are built with the MSVC toolchain, so the installer is made and tested in CI. To build one
 locally you need [Inno Setup](https://jrsoftware.org/isinfo.php):

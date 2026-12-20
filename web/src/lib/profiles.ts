@@ -4,6 +4,7 @@
  */
 
 import type { Control, Value } from "./canal";
+import { storage } from "./remember";
 
 export interface Profile {
   id: string;
@@ -21,6 +22,10 @@ export const MAX_PROFILES = 6;
 /** Short enough to sit whole in its place in the dock. */
 export const NAME_LENGTH = 14;
 const KEY = "canal-profiles";
+
+export const cleanName = (typed: string) => typed.trim().slice(0, NAME_LENGTH);
+
+const readable = (value: Value | undefined) => value !== undefined && value !== null;
 
 /** Whether Canal would take this value for this control. A profile never holds one it would not. */
 function fits(control: Control, value: unknown): value is Value {
@@ -54,7 +59,7 @@ const same = (a: Value, b: Value) =>
 /** The controls that are no longer as the profile saved them. What cannot be read is left out. */
 export function differences(profile: Profile, controls: Control[], values: Record<string, Value>): string[] {
   const saved = snapshot(controls, profile.values);
-  return Object.keys(saved).filter((id) => values[id] !== undefined && values[id] !== null && !same(saved[id]!, values[id]!));
+  return Object.keys(saved).filter((id) => readable(values[id]) && !same(saved[id]!, values[id]!));
 }
 
 /**
@@ -62,7 +67,7 @@ export function differences(profile: Profile, controls: Control[], values: Recor
  * last used one is still marked, as changed.
  */
 export function activeProfile({ profiles, last }: Saved, controls: Control[], values: Record<string, Value>): { id: string | null; changed: boolean } {
-  const known = (profile: Profile) => Object.keys(snapshot(controls, profile.values)).some((id) => values[id] !== undefined && values[id] !== null);
+  const known = (profile: Profile) => Object.keys(snapshot(controls, profile.values)).some((id) => readable(values[id]));
   const matches = (profile: Profile) => known(profile) && differences(profile, controls, values).length === 0;
   const used = profiles.find((profile) => profile.id === last);
   const matching = used && matches(used) ? used : profiles.find(matches);
@@ -82,7 +87,7 @@ const isValue = (value: unknown): value is Value =>
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Reads what was saved. Anything not as written is dropped rather than trusted. */
-export function loadProfiles(store: Pick<Storage, "getItem"> | undefined = storage()): Saved {
+export function loadProfiles(store: Pick<Storage, "getItem"> | undefined = storage("localStorage")): Saved {
   let read: unknown;
   try {
     read = JSON.parse(store?.getItem(KEY) ?? "null");
@@ -94,7 +99,7 @@ export function loadProfiles(store: Pick<Storage, "getItem"> | undefined = stora
   for (const item of read.profiles as unknown[]) {
     if (!isObject(item) || typeof item.id !== "string" || typeof item.name !== "string" || !isObject(item.values)) continue;
     const values = Object.fromEntries(Object.entries(item.values).filter((entry): entry is [string, Value] => isValue(entry[1])));
-    const name = item.name.trim().slice(0, NAME_LENGTH);
+    const name = cleanName(item.name);
     if (name && !profiles.some((profile) => profile.id === item.id)) profiles.push({ id: item.id, name, values });
     if (profiles.length === MAX_PROFILES) break;
   }
@@ -102,20 +107,11 @@ export function loadProfiles(store: Pick<Storage, "getItem"> | undefined = stora
 }
 
 /** False if the browser would not keep them. */
-export function saveProfiles(saved: Saved, store: Pick<Storage, "setItem"> | undefined = storage()): boolean {
+export function saveProfiles(saved: Saved, store: Pick<Storage, "setItem"> | undefined = storage("localStorage")): boolean {
   try {
     store?.setItem(KEY, JSON.stringify(saved));
     return !!store;
   } catch {
     return false;
-  }
-}
-
-/** Merely touching `localStorage` throws where storage is blocked. */
-function storage(): Storage | undefined {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
   }
 }

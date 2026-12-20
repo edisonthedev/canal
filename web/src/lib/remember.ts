@@ -23,10 +23,10 @@ export function forgetToken(store: Pick<Storage, "removeItem"> | undefined = sto
   store?.removeItem(KEY);
 }
 
-/** Merely touching `sessionStorage` throws where storage is blocked. */
-function storage(): Storage | undefined {
+/** Merely touching a storage area throws where storage is blocked. */
+export function storage(area: "localStorage" | "sessionStorage" = "sessionStorage"): Storage | undefined {
   try {
-    return globalThis.sessionStorage;
+    return globalThis[area];
   } catch {
     return undefined;
   }

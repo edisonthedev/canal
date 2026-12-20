@@ -249,6 +249,14 @@ describe("the ladder", () => {
     expect(bridge.set).toHaveBeenLastCalledWith("mic_eq", true);
   });
 
+  it("knows how much of a wait is left, for whatever starts showing it late", async () => {
+    const { headset } = await onTheLadder(3, 8000);
+    expect(headset.cooling).toBe(8000);
+    await settle(5000);
+    expect(headset.readyAt - Date.now()).toBe(3000);
+    await settle(3000);
+    expect(headset.cooling).toBe(0);
+  });
   it("sends no profile while slowed or held", async () => {
     for (const level of [1, 3]) {
       const { headset, bridge } = await onTheLadder(level, 1200);
@@ -259,6 +267,7 @@ describe("the ladder", () => {
       expect(bridge.apply).toHaveBeenCalledOnce();
     }
   });
+
   it("locks everything while held, then lets go", async () => {
     const { bridge, headset } = await onTheLadder(3, 8000);
     expect(headset.held).toBe(8000);

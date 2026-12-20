@@ -38,9 +38,9 @@
   import { cubicOut } from "svelte/easing";
   import { prefersReducedMotion } from "svelte/motion";
   import { fade, fly, scale, slide } from "svelte/transition";
-  import type { Headset } from "./headset.svelte.js";
+  import { HOLDING, type Headset } from "./headset.svelte.js";
   import Icon from "./Icon.svelte";
-  import { MAX_PROFILES, NAME_LENGTH, activeProfile, loadProfiles, nextName, saveProfiles, snapshot, type Profile } from "./profiles";
+  import { MAX_PROFILES, NAME_LENGTH, activeProfile, cleanName, loadProfiles, nextName, saveProfiles, snapshot, type Profile } from "./profiles";
 
   let { headset, onnotice }: { headset: Headset; onnotice: (message: string) => void } = $props();
 
@@ -51,11 +51,10 @@
   let deleting = $state(false);
   /** The profile on its way to the headset. */
   let sending = $state<string | null>(null);
-  /** The progress around it: running, or full and on its way out. */
+  /** The progress around it: running, full and fading out, or emptying while Canal cools down. */
   let line = $state<"running" | "done" | "cooling" | null>(null);
   let thumb: HTMLElement | undefined;
-  /** When Canal will take another switch, as far as it has said. */
-  let readyAt = 0;
+
   let outline: SVGElement | undefined;
   let run: Animation | undefined;
   /** Whether there are profiles out of sight to either side. */
@@ -75,7 +74,10 @@
   const chosen = $derived(saved.profiles.find((profile) => profile.id === menu?.id));
   const busy = $derived(headset.applying || headset.reading);
   // Canal is spacing changes out, or holding everything: no profile is sent meanwhile.
-  const cooling = $derived(headset.held || headset.slowed);
+  const cooling = $derived(headset.cooling);
+  /** Nothing to save yet: no headset read, or one is being read or written. */
+  const unready = $derived(busy || headset.battery === null);
+  const rise = $derived({ y: 8 * move, duration: 260 * move, easing: cubicOut });
 
   const item = (id: string | null) => track?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id ?? "")}"]`);
 
@@ -135,13 +137,12 @@
     keep([...saved.profiles, { id, name: nextName(saved.profiles), values }], id);
   }
 
+  const patched = (id: string, patch: Partial<Profile>) => saved.profiles.map((other) => (other.id === id ? { ...other, ...patch } : other));
+
   function update(profile: Profile) {
     const values = current();
     if (!values) return;
-    keep(
-      saved.profiles.map((other) => (other.id === profile.id ? { ...other, values } : other)),
-      profile.id,
-    );
+    keep(patched(profile.id, { values }), profile.id);
     close();
   }
 
@@ -166,12 +167,9 @@
     // Escape has already put the old name back by the time the field loses focus.
     if (renaming !== profile.id) return;
     renaming = null;
-    const name = typed.trim().slice(0, NAME_LENGTH);
+    const name = cleanName(typed);
     if (!name || name === profile.name) return;
-    keep(
-      saved.profiles.map((other) => (other.id === profile.id ? { ...other, name } : other)),
-      saved.last,
-    );
+    keep(patched(profile.id, { name }), saved.last);
   }
 
   async function apply(profile: Profile) {
@@ -185,37 +183,41 @@
     const creeping = (run = outline?.animate({ "--reach": ["0", "0.94"] }, { duration: move * CREEP.ms, delay: LANDED, easing: CREEP.easing, fill: "both" }));
     const message = await headset.apply(values);
     sending = null;
-    if (message) {
+    if (!message) return void finish(creeping);
+    onnotice(message);
+    if (headset.readyAt > Date.now()) drain();
+    else {
       line = null;
-      onnotice(message);
-    } else void finish(creeping);
+      // Stopped once it has faded, rather than left to run unseen.
+      setTimeout(() => run === creeping && creeping?.cancel(), 300);
+    }
   }
 
-  /** Takes the progress from wherever it got to up to the end, then lets it fade. It does so for
-   *  every switch, however quick: one that plays only sometimes looks broken. */
+  /** Takes the progress from wherever it got to up to the end, then lets it fade, or empties it
+   *  where a wait follows. It does so for every switch, however quick: one that plays only sometimes looks broken. */
   async function finish(creeping: Animation | undefined) {
     if (!outline || !creeping) {
       line = null;
       return;
     }
-    // Where a wait follows, close quickly so that the emptying has time to be seen.
     // The headset can be done before the thumb has arrived. Wait for it then.
     const wait = move * Math.max(0, LANDED - Number(creeping.currentTime));
     const from = getComputedStyle(outline).getPropertyValue("--reach");
     creeping.cancel();
-    // The further it has to go, the longer it takes, so that it never races to the end.
+    // The further it has to go, the longer it takes, so that it never races to the end. Where a
+    // wait follows it closes quickly, so that the emptying has time to be seen.
     const ms = move * (cooling ? 450 : 500 + 900 * (WHOLE - Number(from)));
     const rest = (run = outline.animate({ "--reach": [from, String(WHOLE)] }, { duration: ms, delay: wait, easing: "cubic-bezier(0.4, 0.4, 0.5, 1)", fill: "both" }));
     // Another profile may have been picked meanwhile, which cancels this and starts over.
     await rest.finished.then(
-      () => run === rest && (readyAt > performance.now() ? drain() : (line = "done")),
+      () => run === rest && (headset.readyAt > Date.now() ? drain() : (line = "done")),
       () => {},
     );
   }
 
   /** The outline empties while Canal cools down. Once it has gone, another can be picked. */
   function drain() {
-    const ms = readyAt - performance.now();
+    const ms = headset.readyAt - Date.now();
     if (!outline || ms <= 0) return;
     run?.cancel();
     line = "cooling";
@@ -228,10 +230,8 @@
   }
 
   $effect(() => {
-    const ms = cooling;
+    if (!cooling) return;
     untrack(() => {
-      if (!ms) return;
-      readyAt = performance.now() + ms;
       // Slowed by something else, such as a switch in a panel: show that too.
       if (!sending && line !== "running") void tick().then(drain);
     });
@@ -240,14 +240,14 @@
   /** A small tug towards the one asked for, and back: heard, but not yet. */
   function refuse(profile: Profile) {
     const towards = Math.sign(saved.profiles.indexOf(profile) - place);
-    const at = (x: number) => ({ translate: `${x * towards}px 0` });
-    if (move) thumb?.animate([at(0), at(7), at(-2), at(0)], { duration: 420, easing: "ease-in-out" });
+    const nudge = (x: number) => ({ translate: `${x * towards}px 0` });
+    if (move) thumb?.animate([nudge(0), nudge(7), nudge(-2), nudge(0)], { duration: 420, easing: "ease-in-out" });
   }
 
-  const drawn = (node: SVGElement) => {
+  const keepOutline = (node: SVGElement) => {
     outline = node;
   };
-  const held = (node: HTMLElement) => {
+  const keepThumb = (node: HTMLElement) => {
     thumb = node;
   };
 
@@ -305,11 +305,11 @@
 <div bind:this={root} class="profiles" class:cooling={cooling > 0} role="group" aria-label="Profiles" style:--spring={SPRING} in:fly={{ y: 14 * move, duration: 420 * move, easing: cubicOut }}>
   {#if headset.held && !chosen && saved.profiles.length}
     <div class="above">
-      <div class="note glass" role="status" transition:fly={{ y: 8 * move, duration: 260 * move, easing: cubicOut }}>Sending to your headset. One moment.</div>
+      <div class="note glass" role="status" transition:fly={rise}>{HOLDING}</div>
     </div>
   {:else if drifted && !chosen}
     <div class="above">
-      <div class="drift glass" transition:fly={{ y: 8 * move, duration: 260 * move, easing: cubicOut }}>
+      <div class="drift glass" transition:fly={rise}>
         <span>Edited</span>
         <button type="button" onclick={() => apply(drifted)} disabled={busy || cooling > 0}>Revert</button>
         <button type="button" class="keep" onclick={() => update(drifted)} disabled={busy}>Save</button>
@@ -329,9 +329,9 @@
   {#if saved.profiles.length}
     <div class="segmented glass">
       <div bind:this={track} class="track" class:left={beyond.left} class:right={beyond.right} onscroll={() => ((menu = null), edges())} onwheel={wheel} {@attach watched}>
-        <span class="thumb" class:gone={at < 0} style:--at={place} {@attach held}>
+        <span class="thumb" class:gone={at < 0} style:--at={place} {@attach keepThumb}>
           <span class="flash" class:done={line === "done" || line === "cooling"}></span>
-          <svg class="progress {line ?? ''}" viewBox="0 0 112 33" aria-hidden="true" {@attach drawn}>
+          <svg class="progress {line ?? ''}" viewBox="0 0 112 33" aria-hidden="true" {@attach keepOutline}>
             {#each HALVES as half}
               {#each FEATHER as back}
                 <path d={half} pathLength="1" style:--back={back} />
@@ -341,8 +341,9 @@
         </span>
 
         {#each saved.profiles as profile (profile.id)}
+          {@const on = selected === profile.id}
           <!-- Once a new one has grown to its place, the dock can scroll to it. -->
-          <div class="item" class:on={selected === profile.id} class:open={menu?.id === profile.id} data-id={profile.id} transition:slide={{ axis: "x", duration: 320 * move, easing: cubicOut }} onintroend={reveal} onoutroend={edges}>
+          <div class="item" class:on class:open={menu?.id === profile.id} data-id={profile.id} transition:slide={{ axis: "x", duration: 320 * move, easing: cubicOut }} onintroend={reveal} onoutroend={edges}>
             {#if renaming === profile.id}
               <input
                 type="text"
@@ -359,11 +360,11 @@
               <button
                 type="button"
                 class="name"
-                aria-pressed={selected === profile.id}
-                aria-disabled={headset.applying || (cooling > 0 && selected !== profile.id)}
-                aria-haspopup={selected === profile.id}
+                aria-pressed={on}
+                aria-disabled={headset.applying || (cooling > 0 && !on)}
+                aria-haspopup={on}
                 aria-expanded={menu?.id === profile.id}
-                title={selected === profile.id ? "Click again for options" : undefined}
+                title={on ? "Click again for options" : undefined}
                 onclick={() => pick(profile)}
                 ondblclick={() => edit(profile)}
                 oncontextmenu={(event) => (event.preventDefault(), toggle(profile.id))}
@@ -377,12 +378,12 @@
     </div>
 
     {#if saved.profiles.length < MAX_PROFILES}
-      <button type="button" class="add glass" aria-label="Save the current settings as a profile" title="Save the current settings as a profile" disabled={busy || headset.battery === null} onclick={add} in:fade={{ duration: 200 * move }}>
+      <button type="button" class="add glass" aria-label="Save the current settings as a profile" title="Save the current settings as a profile" disabled={unready} onclick={add} in:fade={{ duration: 200 * move }}>
         <Icon name="plus" size={15} />
       </button>
     {/if}
   {:else}
-    <button type="button" class="first glass" disabled={busy || headset.battery === null} onclick={add}><Icon name="plus" size={15} />Save as profile</button>
+    <button type="button" class="first glass" disabled={unready} onclick={add}><Icon name="plus" size={15} />Save as profile</button>
   {/if}
 
   {#if headset.applying}<span class="said" role="status">Applying profile</span>{/if}
@@ -508,7 +509,9 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    transition: scale 0.2s ease;
+    transition:
+      scale 0.2s ease,
+      opacity 0.35s ease;
   }
 
   .name:active span {
@@ -598,12 +601,6 @@
   }
 
   /* Cooling down: the others step back until they can be picked again. */
-  .item .name span {
-    transition:
-      scale 0.2s ease,
-      opacity 0.35s ease;
-  }
-
   .cooling .item:not(.on) .name {
     cursor: default;
   }

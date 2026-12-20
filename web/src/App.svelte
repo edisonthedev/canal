@@ -5,7 +5,7 @@
   import { fade, fly } from "svelte/transition";
   import { CANAL, CanalClient, NotPaired, PairingError, isReachable, pair, type Battery, type PairingFailure } from "./lib/canal";
   import Control from "./lib/Control.svelte";
-  import { Headset, type Bridge } from "./lib/headset.svelte.js";
+  import { HOLDING, Headset, type Bridge } from "./lib/headset.svelte.js";
   import Icon from "./lib/Icon.svelte";
   import { arrange, sectionKey } from "./lib/layout";
   import { PARTS } from "./lib/parts";
@@ -305,7 +305,7 @@
       </div>
 
       {#if headset.held}
-        <div class="holding" role="status" style:--hold="{headset.held}ms" transition:fade={{ duration: 200 * move }}>Sending to your headset. One moment.</div>
+        <div class="holding" role="status" style:--hold="{headset.held}ms" transition:fade={{ duration: 200 * move }}>{HOLDING}</div>
       {/if}
 
       {#key open}
