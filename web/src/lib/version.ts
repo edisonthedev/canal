@@ -4,7 +4,7 @@
  * The newest Canal that can be downloaded. Raising it tells everyone on an older one to update, so
  * raise it only after that release is published.
  */
-export const LATEST = "0.9.0";
+export const LATEST = "0.10.0";
 
 /** Canal 0.9.0 does not say what it is, so one that says nothing is taken to be that. */
 export const UNREPORTED = "0.9.0";
