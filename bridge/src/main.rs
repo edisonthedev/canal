@@ -13,6 +13,7 @@
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]
 
+mod about;
 mod controls;
 mod gate;
 mod headset;

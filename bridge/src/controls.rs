@@ -903,7 +903,10 @@ impl App {
         }
         // The version is how the web app tells an old Canal from a current one. 0.9.0 sends none.
         let version = json::quote(env!("CARGO_PKG_VERSION"));
-        format!("{{\"version\":{version},\"battery\":{battery},\"values\":{{{}}},\"errors\":{{{}}}}}", values.join(","), errors.join(","))
+        // For the web app's bug details: version numbers only, nothing else about this machine.
+        // The Razer library's is there once the engine has loaded; Windows' always is.
+        let about = crate::about::state_fields(self.thx.as_ref().map(|t| t.dll_version.as_str()));
+        format!("{{\"version\":{version}{about},\"battery\":{battery},\"values\":{{{}}},\"errors\":{{{}}}}}", values.join(","), errors.join(","))
     }
 }
 
