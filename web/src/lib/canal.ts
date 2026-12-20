@@ -132,6 +132,8 @@ export interface Control {
   step?: number;
   choices?: string[];
   resettable?: boolean;
+  /** Set on the controls a profile holds. Canal 0.9.0, which cannot apply one, marks none. */
+  profile?: boolean;
 }
 
 export interface State {
@@ -152,7 +154,18 @@ export interface Pace {
 }
 
 /** `retry_after_ms` is only present when Canal is pacing us: the same change will work then. */
-export type Outcome = ({ ok: true; value: Value } | { ok: false; error: string; retry_after_ms?: number }) & { pace?: Pace };
+export type Answer<T> = ({ ok: true; value: T } | { ok: false; error: string; retry_after_ms?: number }) & { pace?: Pace };
+
+export type Outcome = Answer<Value>;
+
+/** What applying a profile did: what moved, what is held now, and why anything could not be. */
+export interface Applied {
+  changed: string[];
+  values: Record<string, Value>;
+  errors: Record<string, string>;
+}
+
+export type ApplyOutcome = Answer<Applied>;
 
 export class CanalClient {
   readonly #token: string;
@@ -174,8 +187,8 @@ export class CanalClient {
       headers["Content-Type"] = "application/json";
     }
     // A Canal that accepts the connection and then says nothing must not leave the app waiting for
-    // good. It gives up on a device itself after 20 s; a battery look is quick.
-    init.signal = AbortSignal.timeout(path === "/api/battery" ? 12_000 : 25_000);
+    // good. It gives up on a device itself after 45 s; a battery look is quick.
+    init.signal = AbortSignal.timeout(path === "/api/battery" ? 12_000 : 50_000);
     const response = await this.#fetch(this.#base + path, init);
     if (response.status === 401) throw new NotPaired();
     return response.json();
@@ -200,6 +213,11 @@ export class CanalClient {
 
   async resetEq(id: string): Promise<Outcome> {
     return (await this.#call("/api/eq_reset", { id })) as Outcome;
+  }
+
+  /** Sets every setting of a profile in one request. Takes a few seconds on real hardware. */
+  async apply(values: Record<string, Value>): Promise<ApplyOutcome> {
+    return (await this.#call("/api/apply", { values })) as ApplyOutcome;
   }
 
   /** Closes Canal on this computer. A web page cannot start it again by itself: see the `canal:` link. */

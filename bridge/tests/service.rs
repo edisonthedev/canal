@@ -392,7 +392,7 @@ fn the_api_needs_the_right_token() {
         assert_eq!(svc.get(&format!("{path}?token={}", svc.token)).status, 401);
         assert_eq!(svc.req("GET", path, &[("Cookie", &format!("token={}", svc.token))], b"").status, 401);
     }
-    for path in ["/api/set", "/api/eq_reset", "/api/quit"] {
+    for path in ["/api/set", "/api/eq_reset", "/api/apply", "/api/quit"] {
         let r = svc.req("POST", path, &[("Content-Type", "application/json")], b"{\"id\":\"volume\",\"value\":1}");
         assert_eq!(r.status, 401, "{path}");
     }
@@ -989,6 +989,49 @@ fn the_paired_page_can_use_the_controls_and_nothing_else() {
 }
 
 #[test]
+fn a_bad_profile_is_refused_whole_and_never_reaches_the_engine() {
+    let mut svc = Service::start();
+    let huge = format!("{{\"values\":{{{}}}}}", vec!["\"spatial\":true"; 400].join(","));
+    assert_eq!(svc.post_json("/api/apply", &huge).status, 413, "over the body limit");
+
+    let many = format!("{{\"values\":{{{}}}}}", vec!["\"spatial\":true"; 200].join(","));
+    for body in [
+        many.as_str(), "", "nonsense", "[]", "{}", "{\"values\":null}", "{\"values\":[]}", "{\"values\":{}}", "{\"id\":\"spatial\",\"value\":true}",
+        "{\"values\":{\"nope\":1}}", "{\"values\":{\"volume\":100}}", "{\"values\":{\"mic_mute\":false}}", "{\"values\":{\"sidetone\":50}}",
+        "{\"values\":{\"spatial\":\"yes\"}}", "{\"values\":{\"bass_boost_level\":1e9}}", "{\"values\":{\"eq\":[1,2,3]}}",
+        "{\"values\":{\"preset\":\"../../x\"}}", "{\"values\":{\"spatial\":true,\"bass_boost\":true,\"volume\":0}}",
+    ] {
+        let r = svc.post_json("/api/apply", body);
+        assert!(r.body.contains("\"ok\":false"), "{body}: {}", r.body);
+        assert!(!r.body.contains("switched off"), "{body} reached the engine: {}", r.body);
+    }
+
+    // None of that used anything up: a good profile gets as far as the engine, once.
+    let good = "{\"values\":{\"spatial\":true,\"preset\":\"Music\"}}";
+    let r = svc.post_json("/api/apply", good);
+    assert!(r.status == 200 && r.body.contains("switched off"), "{} {}", r.status, r.body);
+    let again = svc.post_json("/api/apply", good);
+    assert!(again.status == 429 && again.body.contains("retry_after_ms"), "{} {}", again.status, again.body);
+    svc.assert_healthy("bad profiles");
+}
+
+#[test]
+fn the_paired_page_can_apply_a_profile_and_controls_say_which_it_holds() {
+    let mut svc = paired_service();
+    let token = pair(&svc);
+    let r = app(&svc, "POST", "/api/apply", &token, "{\"values\":{\"spatial\":true}}");
+    assert!(r.status == 200 && r.body.contains("switched off") && grants_the_app(&r), "{} {}", r.status, r.body);
+    assert_eq!(app(&svc, "GET", "/api/apply", &token, "").status, 405);
+    assert_eq!(from_origin(&svc, "https://evil.example", "POST", "/api/apply", &token, "{\"values\":{}}").status, 403);
+    let text = svc.req("POST", "/api/apply", &[("X-Bridge-Token", &svc.token), ("Content-Type", "text/plain")], b"{\"values\":{\"spatial\":true}}");
+    assert_eq!(text.status, 400, "{}", text.body);
+
+    let controls = app(&svc, "GET", "/api/controls", &token, "").body;
+    assert_eq!(controls.matches("\"profile\":true").count(), 21, "{controls}");
+    svc.assert_healthy("profiles from the app");
+}
+
+#[test]
 fn the_version_is_told_to_token_holders_and_nobody_else() {
     let mut svc = paired_service();
     let token = pair(&svc);
@@ -1023,7 +1066,7 @@ fn preflight_is_answered_only_for_the_paired_page_and_its_routes() {
         svc.req("OPTIONS", path, &headers, b"")
     };
     let wanted = [("Access-Control-Request-Headers", "content-type,x-bridge-token")];
-    for (path, method) in [("/api/controls", "GET"), ("/api/state", "GET"), ("/api/battery", "GET"), ("/api/set", "POST"), ("/api/eq_reset", "POST"), ("/api/unpair", "POST"), ("/api/quit", "POST")] {
+    for (path, method) in [("/api/controls", "GET"), ("/api/state", "GET"), ("/api/battery", "GET"), ("/api/set", "POST"), ("/api/eq_reset", "POST"), ("/api/apply", "POST"), ("/api/unpair", "POST"), ("/api/quit", "POST")] {
         let r = ask(APP, path, method, &wanted);
         assert_eq!(r.status, 204, "{method} {path}");
         assert!(grants_the_app(&r), "{path}");

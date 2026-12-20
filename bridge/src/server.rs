@@ -28,7 +28,7 @@ const INDEX: &str = include_str!("index.html");
 const PAIR_PAGE: &str = include_str!("pair.html");
 /// What a paired page may call. Everything else (the page itself, granting a pairing) is for
 /// Canal's own page only.
-const APP_ROUTES: [&str; 7] = ["/api/controls", "/api/state", "/api/battery", "/api/set", "/api/eq_reset", "/api/unpair", "/api/quit"];
+const APP_ROUTES: [&str; 8] = ["/api/controls", "/api/state", "/api/battery", "/api/set", "/api/eq_reset", "/api/apply", "/api/unpair", "/api/quit"];
 const MAX_HEADER: usize = 8 * 1024;
 const MAX_BODY: usize = 4 * 1024;
 const MAX_CONNECTIONS: usize = 8;
@@ -45,6 +45,7 @@ enum Job {
     Battery,
     Set(String, Json),
     ResetEq(String),
+    Apply(Json),
     Shutdown,
 }
 
@@ -175,6 +176,10 @@ pub fn serve(port: u16, allowed_origin: Option<String>) -> Result<(), String> {
                     }
                     Job::ResetEq(id) => {
                         let done = app.reset_eq(&id);
+                        reply(done, app.pace())
+                    }
+                    Job::Apply(values) => {
+                        let done = app.apply(&values);
                         reply(done, app.pace())
                     }
                     Job::Shutdown => {
@@ -369,7 +374,8 @@ fn ask(ctx: &Ctx, job: Job) -> Answer {
     if ctx.tx.send(Msg { job, reply: rtx }).is_err() {
         return (200, error_body("bridge worker stopped"));
     }
-    rrx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| (200, error_body("timed out talking to the headset")))
+    // Long enough for a profile, which moves many settings one after another.
+    rrx.recv_timeout(Duration::from_secs(45)).unwrap_or_else(|_| (200, error_body("timed out talking to the headset")))
 }
 
 fn handle(mut s: TcpStream, ctx: &Ctx) {
@@ -451,7 +457,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) {
             let (code, body) = ask(ctx, job);
             reply(&mut s, code, json_type, body.as_bytes())
         }
-        ("POST", "/api/set") | ("POST", "/api/eq_reset") | ("POST", "/api/quit") | ("POST", "/api/unpair") => {
+        ("POST", "/api/set") | ("POST", "/api/eq_reset") | ("POST", "/api/apply") | ("POST", "/api/quit") | ("POST", "/api/unpair") => {
             if !req.header("content-type").map_or(false, is_json) {
                 return reply(&mut s, 400, json_type, b"{\"ok\":false,\"error\":\"content-type must be application/json\"}");
             }
@@ -470,6 +476,13 @@ fn handle(mut s: TcpStream, ctx: &Ctx) {
                 Ok(b) => b,
                 Err(e) => return reply(&mut s, 400, json_type, error_body(&e).as_bytes()),
             };
+            if req.path == "/api/apply" {
+                let (code, out) = match body.get("values") {
+                    Some(v) => ask(ctx, Job::Apply(v.clone())),
+                    None => (200, error_body("missing \"values\"")),
+                };
+                return reply(&mut s, code, json_type, out.as_bytes());
+            }
             let Some(id) = body.get("id").and_then(Json::as_str) else {
                 return reply(&mut s, 400, json_type, error_body("missing \"id\"").as_bytes());
             };
@@ -483,7 +496,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) {
             };
             reply(&mut s, code, json_type, out.as_bytes())
         }
-        (_, "/") | (_, "/api/controls") | (_, "/api/state") | (_, "/api/battery") | (_, "/api/set") | (_, "/api/eq_reset") | (_, "/api/quit") | (_, "/api/unpair") | (_, "/pair") | (_, "/pair/grant") => {
+        (_, "/") | (_, "/api/controls") | (_, "/api/state") | (_, "/api/battery") | (_, "/api/set") | (_, "/api/eq_reset") | (_, "/api/apply") | (_, "/api/quit") | (_, "/api/unpair") | (_, "/pair") | (_, "/pair/grant") => {
             reply(&mut s, 405, "text/plain", b"method not allowed")
         }
         _ => reply(&mut s, 404, "text/plain", b"not found"),
@@ -496,7 +509,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) {
 fn preflight(s: &mut TcpStream, req: &Request, cors: &str) {
     let route = req.path.as_str();
     let reads = matches!(route, "/api/controls" | "/api/state" | "/api/battery");
-    let writes = matches!(route, "/api/set" | "/api/eq_reset" | "/api/unpair" | "/api/quit");
+    let writes = matches!(route, "/api/set" | "/api/eq_reset" | "/api/apply" | "/api/unpair" | "/api/quit");
     let method_ok = match req.header("access-control-request-method") {
         Some("GET") => reads,
         Some("POST") => writes,

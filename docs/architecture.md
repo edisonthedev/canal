@@ -47,6 +47,11 @@ sequenceDiagram
     S-->>P: {ok, value}, or 429 with retry_after_ms
 ```
 
+A profile (`POST /api/apply`) is one job for the worker: it checks every value, then walks them
+with presets first, reading each setting just before its turn and writing only what differs. The
+governor weighs it by what it moved. Nothing else runs on the device until it is done, which takes a
+few seconds when presets or Spatial Audio move.
+
 ## Modules
 
 | File | Responsibility | Windows-only? |

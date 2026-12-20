@@ -80,8 +80,12 @@ impl Limits {
 
     /// What one such change adds to the heat: more for those that take a full second to apply.
     fn weight(&self) -> f64 {
-        if self.settle >= Duration::from_secs(1) { 1.5 } else { 1.0 }
+        weight_of(self.settle)
     }
+}
+
+fn weight_of(settle: Duration) -> f64 {
+    if settle >= Duration::from_secs(1) { 1.5 } else { 1.0 }
 }
 
 /// The equalizer reset is a heavier operation than a single band change, so it has its own pace.
@@ -89,8 +93,40 @@ fn eq_reset_limits() -> Limits {
     Limits { settle: tuning::get().eq_reset(), discrete: true, hid: false }
 }
 
+/// The name a profile is paced under, next to the controls'.
+const PROFILE: &str = "profile";
+
+/// Applying a profile is admitted as one switch, and the next one waits this long after it has
+/// finished. What it adds to the heat depends on what it turns out to move: see `profile_heat`.
+fn profile_limits() -> Limits {
+    Limits { settle: tuning::get().switch(), discrete: true, hid: false }
+}
+
+fn is_preset(c: &Control) -> bool {
+    matches!(c.kind, Kind::Choice)
+}
+
+/// Presets and Spatial Audio reload the effect chain.
+fn reloads(c: &Control) -> bool {
+    is_preset(c) || c.id == "spatial"
+}
+
+/// The pause after a change, before it is read back.
+const READ_BACK: Duration = Duration::from_millis(120);
+
 /// What a slider or equalizer change adds to the heat. Heavier changes add 1 or more.
 const SLIDER_HEAT: f64 = 0.1;
+
+/// What an applied profile adds to the heat, so that it weighs what it did: the switch itself as
+/// much as picking a preset, each part that reloads the effect chain as much again as changing it
+/// by hand, and a slider's worth for everything else. One that moved nothing adds nothing.
+fn profile_heat(moved: impl Fn(&str) -> bool) -> f64 {
+    let parts: Vec<f64> = CONTROLS.iter().filter(|c| moved(c.id)).map(|c| if reloads(c) { limits(c).weight() } else { SLIDER_HEAT }).collect();
+    if parts.is_empty() {
+        return 0.0;
+    }
+    weight_of(tuning::get().preset()) + parts.iter().sum::<f64>()
+}
 
 /// How hard the ladder is pressing, for a client to show.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,6 +223,14 @@ impl Governor {
     }
 
     fn admit_at(&mut self, id: &'static str, l: Limits, now: Instant) -> Result<(), Fail> {
+        self.allow_at(id, l, now)?;
+        let heavy = l.heavy();
+        self.heat_at(heavy, if heavy { l.weight() } else { SLIDER_HEAT }, now, now);
+        Ok(())
+    }
+
+    /// The limits themselves. A change that passes is counted against them, but adds no heat yet.
+    fn allow_at(&mut self, id: &'static str, l: Limits, now: Instant) -> Result<(), Fail> {
         let t = tuning::get();
         if let Some(until) = self.held_until.filter(|&until| now < until) {
             return Err(wait("too many changes at once: letting the headset catch up", until - now));
@@ -233,31 +277,55 @@ impl Governor {
             self.switches.push_back(now);
         }
         self.recent.push_back(now);
-        self.last.retain(|(i, _)| *i != id);
-        self.last.push((id, now));
+        self.touch_at(id, now);
+        Ok(())
+    }
 
+    /// Adds what a change weighs and moves along the ladder. `asked` is when it was asked for and
+    /// `done` when it had been carried out; what follows is measured from `done`.
+    fn heat_at(&mut self, heavy: bool, weight: f64, asked: Instant, done: Instant) {
+        let t = tuning::get();
         // Pushing: slowed, and back again the moment the wait ran out.
         let gap = Self::gap(self.step);
-        let pushing = heavy && self.step > 0 && self.last_heavy.map_or(false, |last| now.saturating_duration_since(last) < gap + t.eager());
-        self.heat += match (heavy, pushing) {
-            (false, _) => SLIDER_HEAT,
-            (true, false) => l.weight(),
-            // More for each step, and what drained during the wait is put back.
-            (true, true) => l.weight() * f64::from(1 + self.step) + gap.as_secs_f64() * t.cooling_per_second(),
-        };
+        let pushing = heavy && self.step > 0 && self.last_heavy.map_or(false, |last| asked.saturating_duration_since(last) < gap + t.eager());
+        // More for each step, and what drained during the wait is put back.
+        self.heat += if pushing { weight * f64::from(1 + self.step) + gap.as_secs_f64() * t.cooling_per_second() } else { weight };
         if heavy {
-            self.last_heavy = Some(now);
+            self.last_heavy = Some(done);
             self.step = self.rung();
         }
         if self.heat >= t.hold_at() {
-            let until = now + t.hold();
+            let until = done + t.hold();
             self.held_until = Some(until);
             // Still watchful when the hold ends, and the hold itself drains nothing.
             self.heat = t.warm_at();
             self.step = 0;
             self.cooled = until;
         }
-        Ok(())
+    }
+
+    /// Admits a profile as one switch. `applied_at` adds its heat once it has run.
+    fn admit_profile_at(&mut self, now: Instant) -> Result<(), Fail> {
+        self.allow_at(PROFILE, profile_limits(), now)
+    }
+
+    /// Settles up for a profile once it has run and it is known what it moved.
+    fn applied_at(&mut self, heat: f64, asked: Instant, done: Instant) {
+        if heat > 0.0 {
+            self.touch_at(PROFILE, done);
+            self.heat_at(true, heat, asked, done);
+        }
+    }
+
+    /// Starts a control's grace time from `at`.
+    fn touch_at(&mut self, id: &'static str, at: Instant) {
+        self.last.retain(|(i, _)| *i != id);
+        self.last.push((id, at));
+    }
+
+    /// True while the engine is being left alone after repeated failures.
+    fn resting(&self) -> bool {
+        self.cooldown_until.map_or(false, |until| Instant::now() < until)
     }
 
     /// Records how an engine change went. Bad input from a client is not the engine's fault.
@@ -310,6 +378,10 @@ pub struct Control {
     pub label: &'static str,
     pub kind: Kind,
     src: Src,
+}
+
+fn find_control(id: &str) -> Result<&'static Control, &'static str> {
+    CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")
 }
 
 const fn toggle(id: &'static str, group: &'static str, label: &'static str, get: &'static str, set: &'static str) -> Control {
@@ -373,6 +445,142 @@ pub static CONTROLS: &[Control] = &[
     Control { id: "auto_off", group: HEADSET, label: "Auto power-off", kind: Kind::Toggle, src: Src::SleepOn },
     Control { id: "auto_off_minutes", group: HEADSET, label: "Auto power-off after (min)", kind: Kind::Slider { min: 15.0, max: 60.0, step: 1.0 }, src: Src::SleepMinutes },
 ];
+
+/// Whether a profile holds this control: every sound and microphone setting except how loud the
+/// headset is and the two mutes. Settings kept by the headset itself are not part of one.
+fn in_profile(c: &Control) -> bool {
+    c.group != HEADSET && !matches!(c.id, "volume" | "mute" | "mic_mute")
+}
+
+/// Checks a whole profile before any of it is applied, and puts it in the order it must be applied
+/// in. Presets come first, because choosing one replaces other settings with its own (a mic preset
+/// resets the mic equalizer bands). Everything else follows in the order of the table.
+fn profile_steps(values: &Json) -> Result<Vec<(&'static Control, &Json)>, String> {
+    let Json::Obj(items) = values else { return Err("expected an object of settings".into()) };
+    if items.is_empty() {
+        return Err("the profile is empty".into());
+    }
+    for (i, (id, v)) in items.iter().enumerate() {
+        let c = find_control(id)?;
+        if !in_profile(c) {
+            return Err(format!("{} is not part of a profile", c.id));
+        }
+        if items[..i].iter().any(|(other, _)| other == id) {
+            return Err(format!("{} is listed twice", c.id));
+        }
+        validate(c, v).map_err(|e| format!("{}: {e}", c.id))?;
+    }
+
+    let ordered = CONTROLS.iter().filter(|c| is_preset(c)).chain(CONTROLS.iter().filter(|c| !is_preset(c)));
+    Ok(ordered.filter_map(|c| items.iter().find(|(id, _)| id == c.id).map(|(_, v)| (c, v))).collect())
+}
+
+/// Whether the device already holds this value. `current` is what a getter answered.
+fn holds(c: &Control, current: &str, wanted: &Json) -> bool {
+    let Ok(now) = Json::parse(current) else { return false };
+    let near = |a: Option<f64>, b: Option<f64>| matches!((a, b), (Some(a), Some(b)) if (a - b).abs() < 0.005);
+    match &c.kind {
+        Kind::Toggle => now.as_bool().is_some() && now.as_bool() == wanted.as_bool(),
+        Kind::Choice => now.as_str().is_some() && now.as_str() == wanted.as_str(),
+        // Whole-number settings are rounded on the way in, so compare with what would be sent.
+        Kind::Slider { .. } => near(now.as_f64(), wanted.as_f64().map(|w| if matches!(c.src, Src::Float(..)) { round2(w) } else { w.round() })),
+        Kind::Eq => match (now.as_array(), wanted.as_array()) {
+            (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a.as_f64(), b.as_f64().map(round2))),
+            _ => false,
+        },
+    }
+}
+
+const RESTING: &str = "the audio engine is resting after repeated errors";
+
+/// What applying a profile needs from the device, so that its order can be tested without one.
+trait Engine {
+    fn read(&mut self, c: &Control) -> Result<String, String>;
+    fn write(&mut self, c: &'static Control, v: &Json) -> Result<(), String>;
+    /// True once the engine has failed often enough that it is to be left alone.
+    fn resting(&self) -> bool;
+}
+
+/// What applying a profile did: the settings it moved, what each of its settings now holds, and
+/// why any could not be applied.
+#[derive(Default)]
+struct Applied {
+    changed: Vec<&'static str>,
+    values: Vec<(&'static str, String)>,
+    errors: Vec<(&'static str, String)>,
+}
+
+impl Applied {
+    fn keep(&mut self, id: &'static str, read: Result<String, String>) {
+        match read {
+            Ok(v) => {
+                self.values.retain(|(i, _)| *i != id);
+                self.values.push((id, v));
+            }
+            Err(e) => self.errors.push((id, e)),
+        }
+    }
+
+    fn json(&self) -> String {
+        let changed: Vec<String> = self.changed.iter().map(|id| json::quote(id)).collect();
+        let values: Vec<String> = self.values.iter().map(|(id, v)| format!("{}:{v}", json::quote(id))).collect();
+        let errors: Vec<String> = self.errors.iter().map(|(id, e)| format!("{}:{}", json::quote(id), json::quote(e))).collect();
+        format!("{{\"changed\":[{}],\"values\":{{{}}},\"errors\":{{{}}}}}", changed.join(","), values.join(","), errors.join(","))
+    }
+}
+
+/// Changes what differs and nothing else. Each setting is read just before its turn, so whatever
+/// a preset moved earlier on is seen and put right.
+fn run_profile(engine: &mut impl Engine, steps: &[(&'static Control, &Json)]) -> Applied {
+    let mut done = Applied::default();
+    for &(c, wanted) in steps {
+        match engine.read(c) {
+            Ok(current) if holds(c, &current, wanted) => done.keep(c.id, Ok(current)),
+            // A setting that cannot be read is still written: writing re-attaches to the device.
+            _ if engine.resting() => done.errors.push((c.id, RESTING.into())),
+            _ => match engine.write(c, wanted) {
+                Ok(()) => {
+                    done.changed.push(c.id);
+                    done.keep(c.id, engine.read(c));
+                }
+                Err(e) => done.errors.push((c.id, e)),
+            },
+        }
+    }
+    // Changing other settings can make the engine rename the preset in use.
+    if !done.changed.is_empty() {
+        for &(c, _) in steps.iter().filter(|(c, _)| is_preset(c)) {
+            if let Ok(v) = engine.read(c) {
+                done.keep(c.id, Ok(v));
+            }
+        }
+    }
+    done
+}
+
+impl Engine for App {
+    fn read(&mut self, c: &Control) -> Result<String, String> {
+        // While the engine is left alone, do not try to attach to it again for every setting.
+        if self.thx.is_none() && self.governor.resting() {
+            return Err(RESTING.into());
+        }
+        self.get_thx(c)
+    }
+
+    fn write(&mut self, c: &'static Control, v: &Json) -> Result<(), String> {
+        let applied = self.apply_thx(c, v);
+        self.governor.settled(false, &applied);
+        applied?;
+        self.governor.touch_at(c.id, Instant::now());
+        // Give a reload its full time before going on.
+        sleep(if reloads(c) { limits(c).settle } else { READ_BACK });
+        Ok(())
+    }
+
+    fn resting(&self) -> bool {
+        self.governor.resting()
+    }
+}
 
 pub struct App {
     thx: Option<Thx>,
@@ -560,7 +768,7 @@ impl App {
 
     /// Applies a value, then returns the value read back (what the headset really holds now).
     pub fn set(&mut self, id: &str, v: &Json) -> Result<String, Fail> {
-        let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
+        let c = find_control(id)?;
         // A wrong value is refused before the governor, so a stream of bad requests cannot use up
         // a control's grace time or the shared budget, and never reaches a device either.
         validate(c, v)?;
@@ -569,7 +777,7 @@ impl App {
         let applied = if l.hid { self.set_hid(c, v) } else { self.apply_thx(c, v) };
         self.governor.settled(l.hid, &applied);
         applied?;
-        sleep(Duration::from_millis(120));
+        sleep(READ_BACK);
         Ok(self.get(c)?)
     }
 
@@ -588,14 +796,34 @@ impl App {
 
     /// Resets the equalizer for the control (only where the engine has a reset).
     pub fn reset_eq(&mut self, id: &str) -> Result<String, Fail> {
-        let c = CONTROLS.iter().find(|c| c.id == id).ok_or("unknown control")?;
+        let c = find_control(id)?;
         let Src::Eq { reset: Some(f), .. } = &c.src else { return Err("this equalizer has no reset".into()) };
         self.governor.admit("eq_reset", eq_reset_limits())?;
         let done = self.thx().and_then(|t| t.call_bool(f)).and_then(|ok| if ok { Ok(()) } else { Err("the THX engine rejected the reset".to_string()) });
         self.governor.settled(false, &done);
         done?;
-        sleep(Duration::from_millis(120));
+        sleep(READ_BACK);
         Ok(self.get(c)?)
+    }
+
+    /// Applies a profile as one action and returns what it did. The whole of it is checked before
+    /// the governor or any device is involved, so a bad profile changes nothing and costs nothing.
+    pub fn apply(&mut self, values: &Json) -> Result<String, Fail> {
+        let steps = profile_steps(values)?;
+        let asked = Instant::now();
+        self.governor.admit_profile_at(asked)?;
+        // Without an engine there is one reason for everything: say it once.
+        let ready = self.thx().map(|_| ());
+        // Only a failure counts here. An engine already attached has not been asked to do
+        // anything yet, so it must not clear the run of failures that rests it.
+        if ready.is_err() {
+            self.governor.settled(false, &ready);
+        }
+        ready?;
+        let done = run_profile(self, &steps);
+        let heat = profile_heat(|id| done.changed.contains(&id) || done.errors.iter().any(|(failed, _)| *failed == id));
+        self.governor.applied_at(heat, asked, Instant::now());
+        Ok(done.json())
     }
 
     pub fn battery_json(&mut self) -> String {
@@ -639,6 +867,10 @@ impl App {
             s.push_str(&format!(",\"settle_ms\":{}", l.settle.as_millis()));
             if l.heavy() {
                 s.push_str(",\"heavy\":true");
+            }
+            // How the web app knows that this Canal can apply profiles: 0.9.0 marks none.
+            if in_profile(c) {
+                s.push_str(",\"profile\":true");
             }
             s.push('}');
             items.push(s);
@@ -1018,6 +1250,207 @@ mod tests {
             }
         }
         panic!("never held after {:?}", p.at);
+    }
+
+    /// What a switch between profiles moves, and roughly how long Canal takes over it.
+    type Switch = (&'static [&'static str], u64);
+    const BIG: Switch = (&["preset", "mic_preset", "spatial", "eq", "mic_eq_gains", "bass_boost", "vocal_clarity"], 3200);
+    const MIDDLING: Switch = (&["preset", "eq"], 1300);
+    const LIGHT: Switch = (&["bass_boost", "bass_boost_level"], 300);
+    const NOTHING: Switch = (&[], 50);
+
+    impl Person {
+        /// Pauses, then picks a profile. The app shows nothing else can be done until it is over.
+        fn switch(&mut self, pause_ms: u64, (moved, takes_ms): Switch) -> u8 {
+            self.at += Duration::from_millis(pause_ms);
+            while let Err(refused) = self.g.allow_at("profile", profile_limits(), self.now()) {
+                let wait = Duration::from_millis(refused.retry_after_ms.expect("a throttle says how long"));
+                self.at += wait;
+                self.waited += wait;
+            }
+            let asked = self.now();
+            self.at += Duration::from_millis(takes_ms);
+            self.g.applied_at(profile_heat(|id| moved.contains(&id)), asked, self.now());
+            let level = self.g.pace_at(self.now()).level;
+            self.highest = self.highest.max(level);
+            level
+        }
+    }
+
+    #[test]
+    fn a_profile_weighs_what_it_moves() {
+        let heat = |(moved, _): Switch| profile_heat(|id| moved.contains(&id));
+        assert_eq!(heat(NOTHING), 0.0);
+        assert!(heat(LIGHT) >= 1.5 && heat(LIGHT) < 2.0, "{}", heat(LIGHT));
+        assert!(heat(MIDDLING) > 3.0 && heat(MIDDLING) < 4.0, "{}", heat(MIDDLING));
+        assert!(heat(BIG) > 5.0 && heat(BIG) < 7.0, "{}", heat(BIG));
+    }
+
+    #[test]
+    fn ordinary_use_of_profiles_is_never_slowed() {
+        for (who, switch, pause, times) in [
+            ("comparing two very different profiles", BIG, 3000, 60),
+            ("comparing two alike", MIDDLING, 2000, 60),
+            ("flipping a small difference", LIGHT, 1500, 120),
+            ("trying three big ones straight off", BIG, 500, 3),
+            ("going through all six once", MIDDLING, 600, 6),
+            ("clicking where nothing differs", NOTHING, 600, 200),
+        ] {
+            let mut p = Person::new();
+            for _ in 0..times {
+                p.switch(pause, switch);
+            }
+            p.never_slowed(who);
+        }
+    }
+
+    #[test]
+    fn someone_flicking_between_profiles_is_slowed_and_then_held() {
+        for (name, switch) in [("big", BIG), ("middling", MIDDLING), ("light", LIGHT)] {
+            let mut p = Person::new();
+            let mut reached = [None; 3];
+            for _ in 0..200 {
+                let level = p.switch(500, switch) as usize;
+                for rung in reached.iter_mut().take(level) {
+                    rung.get_or_insert(p.at);
+                }
+                if level == 3 {
+                    break;
+                }
+            }
+            let [slowed, slower, held] = reached.map(|at| at.unwrap_or_else(|| panic!("{name}: never held, {reached:?}")));
+            println!("{name} profiles: slowed after {slowed:.1?}, slower after {slower:.1?}, held after {held:.1?}");
+            assert!(slowed >= Duration::from_secs(8), "{name}: slowed too eagerly, after {slowed:?}");
+            assert!(held > slower && slower >= slowed, "{name}: the ladder must be climbed in order");
+            assert!(held <= Duration::from_secs(40), "{name}: not held until {held:?}");
+            assert_eq!(p.g.pace_at(p.now()).hold, Duration::from_secs(8));
+            assert!(p.g.allow_at("profile", profile_limits(), p.now() + Duration::from_secs(7)).is_err(), "{name}: got through a hold");
+        }
+    }
+
+    #[test]
+    fn the_next_profile_waits_until_the_last_has_finished_and_rested() {
+        let mut p = Person::new();
+        p.switch(0, BIG);
+        let refused = p.g.allow_at("profile", profile_limits(), p.now()).unwrap_err();
+        assert!((1..=501).contains(&refused.retry_after_ms.unwrap()), "{:?}", refused.retry_after_ms);
+    }
+
+    fn parsed(text: &str) -> Json {
+        Json::parse(text).expect("test JSON")
+    }
+
+    #[test]
+    fn a_profile_holds_the_sound_and_mic_settings_but_no_loudness_or_mutes() {
+        let held: Vec<&str> = CONTROLS.iter().filter(|c| in_profile(c)).map(|c| c.id).collect();
+        assert_eq!(held.len(), 21, "{held:?}");
+        for left_alone in ["volume", "mute", "mic_mute", "sidetone", "auto_off", "auto_off_minutes"] {
+            assert!(!held.contains(&left_alone), "{left_alone}");
+        }
+        for wanted in ["spatial", "preset", "eq", "mic_volume", "mic_preset", "mic_eq_gains"] {
+            assert!(held.contains(&wanted), "{wanted}");
+        }
+    }
+
+    #[test]
+    fn presets_are_applied_before_everything_else() {
+        let values = parsed("{\"mic_eq_gains\":[0,0,0,0,0,0,0,0,0,0],\"eq\":[0,0,0,0,0,0,0,0,0,0],\"spatial\":true,\"mic_preset\":\"Flat\",\"preset\":\"Music\"}");
+        let order: Vec<&str> = profile_steps(&values).unwrap().iter().map(|(c, _)| c.id).collect();
+        assert_eq!(order, ["preset", "mic_preset", "spatial", "eq", "mic_eq_gains"]);
+    }
+
+    #[test]
+    fn a_profile_with_anything_wrong_in_it_is_refused_whole() {
+        for bad in [
+            "[]", "null", "\"x\"", "{}",
+            "{\"nope\":true}", "{\"volume\":5}", "{\"mute\":true}", "{\"mic_mute\":false}", "{\"sidetone\":1}",
+            "{\"spatial\":1}", "{\"spatial\":true,\"spatial\":false}", "{\"bass_boost_level\":101}", "{\"voice_gate_level\":0}",
+            "{\"eq\":[0,0,0]}", "{\"eq\":[0,0,0,0,0,0,0,0,0,13]}", "{\"preset\":\"a\\u0000b\"}", "{\"spatial\":true,\"mic_volume\":\"loud\"}",
+        ] {
+            assert!(profile_steps(&parsed(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// An engine where, as on the real one, choosing a mic preset replaces the mic equalizer.
+    struct Fake {
+        held: Vec<(&'static str, String)>,
+        written: Vec<&'static str>,
+        broken: bool,
+        failures: u8,
+    }
+
+    impl Fake {
+        fn holding(held: &[(&'static str, &str)]) -> Fake {
+            Fake { held: held.iter().map(|(id, v)| (*id, v.to_string())).collect(), written: Vec::new(), broken: false, failures: 0 }
+        }
+
+        fn put(&mut self, id: &str, value: String) {
+            self.held.iter_mut().find(|(i, _)| *i == id).expect("held").1 = value;
+        }
+    }
+
+    impl Engine for Fake {
+        fn read(&mut self, c: &Control) -> Result<String, String> {
+            self.held.iter().find(|(i, _)| *i == c.id).map(|(_, v)| v.clone()).ok_or_else(|| "no such setting".into())
+        }
+
+        fn write(&mut self, c: &'static Control, v: &Json) -> Result<(), String> {
+            if self.broken {
+                self.failures += 1;
+                return Err("the engine broke".into());
+            }
+            self.written.push(c.id);
+            let text = match (v.as_bool(), v.as_str(), v.as_f64(), v.as_array()) {
+                (Some(b), ..) => b.to_string(),
+                (_, Some(s), ..) => json::quote(s),
+                (_, _, Some(n), _) => json::num(n),
+                (.., Some(a)) => format!("[{}]", a.iter().filter_map(Json::as_f64).map(json::num).collect::<Vec<_>>().join(",")),
+                _ => unreachable!("validated"),
+            };
+            self.put(c.id, text);
+            if c.id == "mic_preset" {
+                self.put("mic_eq_gains", "[0,0,0,0,0,0,0,0,0,0]".into());
+            }
+            Ok(())
+        }
+
+        fn resting(&self) -> bool {
+            self.failures >= 3
+        }
+    }
+
+    #[test]
+    fn only_what_differs_is_changed() {
+        let mut fake = Fake::holding(&[("spatial", "true"), ("bass_boost", "false"), ("bass_boost_level", "40"), ("eq", "[1,2,3,0,0,0,0,0,0,0]")]);
+        let values = parsed("{\"spatial\":true,\"bass_boost\":true,\"bass_boost_level\":40.4,\"eq\":[1,2,3,0,0,0,0,0,0,0]}");
+        let done = run_profile(&mut fake, &profile_steps(&values).unwrap());
+        assert_eq!(fake.written, ["bass_boost"]);
+        assert_eq!(done.changed, ["bass_boost"]);
+        assert!(done.errors.is_empty());
+        assert_eq!(done.values.len(), 4);
+        assert!(parsed(&done.json()).get("values").is_some());
+    }
+
+    #[test]
+    fn the_mic_equalizer_survives_a_change_of_mic_preset() {
+        let gains = "[3,0,0,0,0,0,0,0,0,0]";
+        let mut fake = Fake::holding(&[("mic_preset", "\"Flat\""), ("mic_eq_gains", gains)]);
+        let values = parsed(&format!("{{\"mic_eq_gains\":{gains},\"mic_preset\":\"Broadcast\"}}"));
+        run_profile(&mut fake, &profile_steps(&values).unwrap());
+        // The bands matched before the preset wiped them, so they have to be written again after.
+        assert_eq!(fake.written, ["mic_preset", "mic_eq_gains"]);
+        assert_eq!(fake.held[1].1, gains);
+    }
+
+    #[test]
+    fn an_engine_that_keeps_failing_is_left_alone_part_way() {
+        let mut fake = Fake::holding(&[("spatial", "false"), ("bass_boost", "false"), ("normalization", "false"), ("voice_clarity", "false")]);
+        fake.broken = true;
+        let values = parsed("{\"spatial\":true,\"bass_boost\":true,\"normalization\":true,\"voice_clarity\":true}");
+        let done = run_profile(&mut fake, &profile_steps(&values).unwrap());
+        assert_eq!(fake.failures, 3, "no fourth try");
+        assert!(done.changed.is_empty());
+        assert_eq!(done.errors.len(), 4);
     }
 
     #[test]
