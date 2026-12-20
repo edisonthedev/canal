@@ -1,0 +1,19 @@
+name: Bug report
+description: Something does not work as it should
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details from the web app
+      description: In the web app, click CANAL at the top left and press Copy details (Report a bug copies them for you). Paste them here. They hold versions and the last error, nothing personal.
+      render: text
+    validations:
+      required: true

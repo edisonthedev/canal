@@ -67,20 +67,14 @@ few seconds when presets or Spatial Audio move.
 | `index.html` | built-in test page, built from `/api/controls` | no |
 
 The control table is the single description of what Canal can do. The API, the test page and
-any future front end all read it, so adding a control means adding one row.
+the web app all read it, so adding a control means adding one row.
 
-## Porting
+## What depends on Windows
 
-The HID layer, control table, JSON and HTTP code do not care about the operating system. On
-Linux the `hidapi` crate switches to the hidraw backend, and the headset commands are the same
-bytes. What does not carry over is the THX engine: its processing lives in Windows audio
-objects and Razer's library is a Windows DLL. A Linux build would implement the same small
-interface in `thx.rs` on top of PipeWire (EQ and effects through a filter chain) and offer a
-different spatial effect in place of THX.
-
-Chrome and Edge also offer WebHID, which might let a page reach the headset's HID interface
-directly and cover battery, sidetone and auto power-off without Canal. That has not been
-tried here, Firefox and Safari do not support it, and the THX controls need Canal either way.
+The HID layer, control table, JSON and HTTP code do not care about the operating system. The THX
+engine does: its processing lives in Windows audio objects, and Razer's library is a Windows DLL.
+`thx.rs` is the one module that talks to it. The Modules table above marks which files are
+Windows-only.
 
 ## Footprint
 

@@ -1,7 +1,7 @@
 # Protocol and engine notes
 
 Findings from reverse engineering the BlackShark V2 Pro (2020, `1532:0528`), verified on
-hardware. Written so the next person (or the Linux port) does not have to rediscover them.
+hardware. Written so the next person does not have to rediscover them.
 
 ## 1. Headset control channel (USB HID)
 
