@@ -21,6 +21,7 @@ network requests or run commands, and Windows is told not to let the process sta
 | A malformed or oversized request | Headers are capped at 8 KB and bodies at 4 KB, sockets time out after 3 seconds, and at most 8 connections are handled at once. |
 | A bad value reaches the hardware | Every value is range-checked, names must come from the engine's own list, and EQ values are limited to plus or minus 12 dB. |
 | A client hammers the headset or audio stack | Every control has a grace time after each change, during which it is not touched again: 80 ms for audio sliders, 150 ms for the equalizer, 500 ms for switches, 800 ms for THX Spatial Audio, 1 s for presets, headset-stored settings and the equalizer reset. Switches and presets share a budget of 12 per 5 seconds, and all changes together are capped at 12 per second. A client that keeps changing things faster than a person using the app does is slowed step by step, then held altogether for 8 seconds, and hammering a hold does not stretch it. After three engine failures in a row the engine is left alone for 10 seconds. A throttled request gets HTTP 429 with `retry_after_ms`. Refused and invalid requests cost nothing, so hammering a control cannot keep it locked. These numbers can be tuned only by whoever starts Canal (`--tune`), only within hard safe ranges, and never while it runs. |
+| A profile carries something it should not | `POST /api/apply` checks every entry first and refuses the whole profile if one is unknown, out of range, listed twice or not allowed in a profile (volume, mutes, headset settings). It is paced by what it moves, so switching non-stop is slowed and then held, and it leaves the engine alone once it has failed three times. |
 | A bug or hostile request writes something dangerous to the headset | Only three commands can ever be sent (battery read, auto power-off, sidetone), each with limits, enforced in one place. There is no firmware, wireless pairing, reset or generic write. |
 | A tampered or swapped Razer library is loaded | The library must carry a valid signature from Razer USA Ltd. It cannot be changed between the check and the load, and it is loaded from its own folder and System32 only. |
 | The bridge is exploited and used to run something | Child-process creation is disabled, remote and low-integrity images are blocked, and legacy extension points are off. |
@@ -95,6 +96,8 @@ sequenceDiagram
   connected. Closing the tab or disconnecting discards it. A browser may save that storage with
   the tab to restore it later; the token stops working when Canal exits. Another page on the
   same origin, opened later in that tab, could read it: the same trust as below.
+- Profiles are kept in the browser's local storage for the app's origin, so another page on that
+  origin could read or alter them. Canal checks a profile like any other request.
 - The app refuses to start inside another site's frame, loads nothing from third parties, and
   may talk only to its own host and `127.0.0.1:47821`. After the first visit it opens without a
   connection, from files kept by its own service worker, which never touches requests to Canal.

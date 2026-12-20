@@ -9,6 +9,7 @@
   import Icon from "./lib/Icon.svelte";
   import { arrange, sectionKey } from "./lib/layout";
   import { PARTS } from "./lib/parts";
+  import Profiles from "./lib/Profiles.svelte";
   import Stage from "./lib/Stage.svelte";
   import { DOWNLOAD, LATEST, isOlder } from "./lib/version";
   import { activeEffects } from "./scene/effects-map";
@@ -194,7 +195,10 @@
     message = headset ? "If your browser asks, choose to open Canal." : "If your browser asks, choose to open Canal, then press Connect.";
   }
 
-  const toggle = (part: Part) => (open = open === part ? null : part);
+  // No menu opens while a profile is on its way: nothing in it could be changed yet.
+  const toggle = (part: Part) => {
+    if (!headset?.applying) open = open === part ? null : part;
+  };
 
   let panel = $state<HTMLElement>();
 
@@ -238,7 +242,7 @@
             {battery.text}
           </span>
         {/if}
-        <button type="button" class="icon" class:spinning={headset.reading} onclick={refresh} disabled={busy || headset.reading} aria-label="Read the headset again" title="Refresh">
+        <button type="button" class="icon" class:spinning={headset.reading} onclick={refresh} disabled={busy || headset.reading || headset.applying} aria-label="Read the headset again" title="Refresh">
           <Icon name="refresh" />
         </button>
         <button type="button" class="icon" popovertarget="leave" aria-label="Disconnect or stop Canal" title="Disconnect or stop">
@@ -284,7 +288,7 @@
     <!-- Without 3D there is nothing to click on, so offer the three parts as buttons. -->
     <nav class="flat" aria-label="Controls">
       {#each PARTS as part (part.part)}
-        <button type="button" onclick={() => (open = part.part)}><Icon name={part.icon} size={26} />{part.label}</button>
+        <button type="button" onclick={() => toggle(part.part)}><Icon name={part.icon} size={26} />{part.label}</button>
       {/each}
     </nav>
   {/if}
@@ -347,8 +351,15 @@
   {/if}
 
   <!-- Out of the way at the foot of the page, and gone while a menu has the room. -->
-  {#if outdated && !open}
-    <a class="update" href={DOWNLOAD} target="_blank" rel="noreferrer" title="A newer Canal is available" transition:fade={{ duration: 300 * move }}>Update Canal</a>
+  {#if headset && !open}
+    <div class="dock" transition:fade={{ duration: 300 * move }}>
+      {#if screen === "ready" && headset.controls.some((control) => control.profile)}
+        <Profiles {headset} onnotice={(text) => (message = text)} />
+      {/if}
+      {#if outdated}
+        <a class="update" href={DOWNLOAD} target="_blank" rel="noreferrer" title="A newer Canal is available">Update Canal</a>
+      {/if}
+    </div>
   {/if}
 
   {#if message}
@@ -783,11 +794,25 @@
     }
   }
 
-  .update {
+  .dock {
     position: absolute;
-    bottom: 0.9rem;
-    left: 50%;
-    translate: -50% 0;
+    /* Rounded to whole pixels, or what is inside lands between two and blurs. */
+    bottom: 16px;
+    left: round(down, 50%, 1px);
+    translate: round(down, -50%, 1px) 0;
+    display: grid;
+    justify-items: center;
+    gap: 0.5rem;
+    width: max-content;
+    max-width: calc(100% - 24px);
+    pointer-events: none;
+  }
+
+  .dock > :global(*) {
+    pointer-events: auto;
+  }
+
+  .update {
     display: flex;
     align-items: center;
     gap: 0.5rem;

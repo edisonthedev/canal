@@ -4,7 +4,7 @@
  * bridge/src/controls.rs; the preset names are made up.
  */
 
-import type { Control, Outcome, State, Value } from "../lib/canal";
+import type { ApplyOutcome, Control, Outcome, State, Value } from "../lib/canal";
 import { LATEST } from "../lib/version";
 
 const SOUND = "Sound";
@@ -88,7 +88,8 @@ function ladder() {
   let last = -Infinity;
   let step = 0;
   let heldUntil = 0;
-  return (heavy: boolean) => {
+  // `takes` is how long the change runs for; the next wait counts from its end.
+  return (heavy: boolean, weight = heavy ? 1 : 0.1, takes = 0) => {
     const now = performance.now();
     const gap = GAPS[step]!;
     if (now < heldUntil || (heavy && now - last < gap)) {
@@ -98,15 +99,15 @@ function ladder() {
     heat = Math.max(0, heat - Math.max(0, now - then) / 1000);
     then = now;
     const pushing = heavy && step > 0 && now - last < gap + 600;
-    heat += !heavy ? 0.1 : pushing ? 1 + step + gap / 1000 : 1;
+    heat += pushing ? weight * (1 + step) + gap / 1000 : weight;
     if (heat >= 28) {
-      heldUntil = then = now + 8000;
+      heldUntil = then = now + takes + 8000;
       heat = 12;
       step = 0;
       return { pace: { level: 3, hold_ms: 8000 } };
     }
     if (heavy) {
-      last = now;
+      last = now + takes;
       step = rung(heat);
     }
     return { pace: heavy && step ? { level: step, hold_ms: GAPS[step]! } : undefined };
@@ -114,6 +115,11 @@ function ladder() {
 }
 
 const later = <T>(result: T, ms: number) => new Promise<T>((resolve) => setTimeout(() => resolve(result), ms));
+
+const flag = (name: string) => new URLSearchParams(location.search).has(name);
+const old = () => flag("old");
+
+const inProfile = (control: Control) => control.group !== HEADSET && !["volume", "mute", "mic_mute"].includes(control.id);
 
 /** `?demo&off` shows the app with the pretend headset switched off, `?demo&old` with an old Canal. */
 export function demoSession() {
@@ -135,8 +141,23 @@ export function demoSession() {
   };
   return {
     battery: () => later(battery(), 200),
-    controls: () => later(CONTROLS.map((control) => ({ ...control, ...(heavy(control.id) && { heavy: true }) })), 60),
-    state: () => later<State>({ version: new URLSearchParams(location.search).has("old") ? "0.8.0" : LATEST, battery: battery(), values: { ...values }, errors: {} }, 700),
+    // Canal 0.9.0 (`?demo&old`) marks nothing as part of a profile.
+    controls: () => later(CONTROLS.map((control) => ({ ...control, ...(heavy(control.id) && { heavy: true }), ...(!old() && inProfile(control) && { profile: true }) })), 60),
+    apply: (wanted: Record<string, Value>) => {
+      const changed = Object.keys(wanted).filter((id) => JSON.stringify(values[id]) !== JSON.stringify(wanted[id]));
+      // About as long as Canal takes: presets and Spatial Audio settle for a second each.
+      // `?demo&slow` drags it out, to see a delay.
+      const settling = changed.filter((id) => id === "preset" || id === "mic_preset" || id === "spatial").length;
+      const ms = flag("slow") ? 8000 : 40 + changed.length * 120 + settling * 880;
+      // Weighed as Canal weighs it: by what it moves.
+      const presets = changed.filter((id) => id === "preset" || id === "mic_preset").length;
+      const weight = changed.length ? 1.5 + presets * 1.5 + (settling - presets) + (changed.length - settling) * 0.1 : 0;
+      const { refused, pace: told } = weight ? pace(true, weight, ms) : { refused: undefined, pace: undefined };
+      if (refused !== undefined) return later<ApplyOutcome>({ ok: false, error: "slowed", retry_after_ms: refused, pace: told }, 20);
+      Object.assign(values, wanted);
+      return later<ApplyOutcome>({ ok: true, value: { changed, values: { ...wanted }, errors: {} }, pace: told }, ms);
+    },
+    state: () => later<State>({ version: old() ? "0.8.0" : LATEST, battery: battery(), values: { ...values }, errors: {} }, 700),
     set: (id: string, value: Value) => paced(id, value, 120, () => void (values[id] = value)),
     resetEq: (id: string) => {
       const flat = Array<number>(10).fill(0);

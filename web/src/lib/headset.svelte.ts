@@ -17,7 +17,7 @@
 import { NotPaired, type Battery, type CanalClient, type Control, type Pace, type Value } from "./canal";
 import { UNREPORTED } from "./version";
 
-export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq" | "battery">;
+export type Bridge = Pick<CanalClient, "controls" | "state" | "set" | "resetEq" | "battery" | "apply">;
 
 const UNREACHABLE = "Could not reach Canal.";
 /** How often a switch or preset is offered again before giving up on it. */
@@ -35,6 +35,8 @@ export class Headset {
   locked = $state<Record<string, boolean>>({});
   resetting = $state<Record<string, boolean>>({});
   reading = $state(false);
+  /** While a profile is being applied: nothing else is changed meanwhile. */
+  applying = $state(false);
   /** While Canal spaces out the heavy controls: how long they are waiting, in ms. Else 0. */
   slowed = $state(0);
   /** While Canal accepts nothing at all: for how long, in ms. Else 0. */
@@ -87,7 +89,8 @@ export class Headset {
 
   /** Asks for the battery. True if Canal answered and the headset is there. */
   async #look(): Promise<boolean> {
-    if (this.reading || this.#checking || this.#closed) return false;
+    // While a profile is applied Canal answers nothing else, which must not look like it has gone.
+    if (this.reading || this.applying || this.#checking || this.#closed) return false;
     this.#checking = true;
     let battery: Battery;
     try {
@@ -168,7 +171,7 @@ export class Headset {
 
   change(control: Control, value: Value): void {
     const { id } = control;
-    if (this.#closed || this.resetting[id]) return;
+    if (this.#closed || this.applying || this.resetting[id]) return;
     if (!isContinuous(control) && (this.locked[id] || this.waiting(control))) return;
     this.preview(id, value);
     if (this.locked[id]) this.#pending.set(id, value);
@@ -177,7 +180,7 @@ export class Headset {
 
   async resetEq(control: Control): Promise<void> {
     const { id } = control;
-    if (this.#closed || this.locked[id] || this.waiting(control)) return;
+    if (this.#closed || this.applying || this.locked[id] || this.waiting(control)) return;
     this.locked[id] = this.resetting[id] = true;
     this.errors[id] = "";
     let wait = control.settle_ms;
@@ -207,6 +210,51 @@ export class Headset {
     this.#later(wait, () => {
       this.locked[id] = this.resetting[id] = false;
     });
+  }
+
+  /**
+   * Applies a profile's settings as one change, and returns what to tell the user: nothing when
+   * all of it went through. Refused for pacing, it waits and tries again.
+   */
+  async apply(values: Record<string, Value>): Promise<string> {
+    // A profile moves heavy controls, so it waits out the ladder like any one of them.
+    if (this.#closed || this.applying || this.reading || this.held > 0 || this.slowed > 0) return "";
+    this.applying = true;
+    const ids = Object.keys(values);
+    // Anything still waiting to be sent would undo part of the profile, and a late answer to an
+    // earlier change must not cover what the profile set.
+    for (const id of ids) {
+      this.#pending.delete(id);
+      this.#edits.set(id, (this.#edits.get(id) ?? 0) + 1);
+    }
+    try {
+      for (let tries = 1; ; tries++) {
+        const outcome = await this.#bridge.apply(values);
+        if (this.#closed) return "";
+        this.#paced(outcome.pace);
+        if (outcome.ok) {
+          const { value } = outcome;
+          for (const [id, held] of Object.entries(value.values)) {
+            this.values[id] = held;
+            this.#confirmed.set(id, held);
+          }
+          for (const id of ids) this.errors[id] = value.errors[id] ?? "";
+          const failed = this.controls.filter((control) => value.errors[control.id]).map((control) => control.label);
+          return failed.length ? `Not applied: ${failed.join(", ")}` : "";
+        }
+        const { retry_after_ms: retry } = outcome;
+        if (retry === undefined || tries >= TRIES) return outcome.error;
+        await new Promise<void>((resolve) => this.#later(retry, resolve));
+      }
+    } catch (error) {
+      this.applying = false;
+      this.#stale = true;
+      if (error instanceof NotPaired) this.#lost(error);
+      else void this.#look();
+      return error instanceof NotPaired ? "" : UNREACHABLE;
+    } finally {
+      this.applying = false;
+    }
   }
 
   /** Drops anything still waiting to be sent. */

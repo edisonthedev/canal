@@ -46,7 +46,8 @@ Calling rules, all learned the hard way:
 8. The `GetRenderRoom` value `Game Default` is not in the room list (it comes from the
    preset file), so rooms are not exposed as a control. Never pass `Game Default` back.
 9. Selecting a mic preset replaces the mic EQ gains with that preset's defaults. Set the
-   preset first, then the gains.
+   preset first, then the gains. Applying a profile does both presets before anything else and
+   reads each setting just before its turn, so whatever a preset moved is put back.
 10. **A blank room is dangerous.** If `GetRenderRoom` returns `""`, switching spatial audio on
     makes the library write unset memory (room sizes around 1e29) into the audio driver's
     configuration, and the live effect can stop following changes until Windows Audio is

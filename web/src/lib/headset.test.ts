@@ -30,6 +30,7 @@ function canal() {
     }),
     resetEq: vi.fn<Bridge["resetEq"]>(async () => ({ ok: true, value: FLAT })),
     battery: vi.fn<Bridge["battery"]>(async () => ON),
+    apply: vi.fn<Bridge["apply"]>(async (values) => ({ ok: true, value: { changed: Object.keys(values), values, errors: {} } })),
   };
   return { bridge, sent };
 }
@@ -47,6 +48,61 @@ const throttled = (ms: number): Outcome => ({ ok: false, error: "slow down", ret
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
+
+describe("applying a profile", () => {
+  it("shows what Canal says is held, and names what could not be applied", async () => {
+    const { bridge, headset } = await connected();
+    bridge.apply.mockResolvedValueOnce({ ok: true, value: { changed: ["spatial"], values: { spatial: true }, errors: { preset: "not one of the available choices" } } });
+    expect(await headset.apply({ spatial: true, preset: "Gone" })).toBe("Not applied: Preset");
+    expect(headset.values.spatial).toBe(true);
+    expect(headset.errors.preset).toContain("not one of");
+    expect(headset.applying).toBe(false);
+  });
+
+  it("takes no other change meanwhile, and does not mistake the wait for a lost Canal", async () => {
+    const { bridge, headset } = await connected();
+    let done!: () => void;
+    bridge.apply.mockReturnValueOnce(new Promise((resolve) => (done = () => resolve({ ok: true, value: { changed: [], values: {}, errors: {} } }))));
+    const applying = headset.apply({ spatial: true });
+    expect(headset.applying).toBe(true);
+    headset.change(toggle, true);
+    headset.change(slider, 10);
+    await headset.check();
+    expect(bridge.set).not.toHaveBeenCalled();
+    expect(bridge.battery).not.toHaveBeenCalled();
+    done();
+    await applying;
+    expect(headset.applying).toBe(false);
+  });
+
+  it("waits out a throttle and tries again", async () => {
+    const { bridge, headset } = await connected();
+    bridge.apply.mockResolvedValueOnce({ ok: false, error: "slow down", retry_after_ms: 500 });
+    const applying = headset.apply({ spatial: true });
+    await settle(500);
+    expect(await applying).toBe("");
+    expect(bridge.apply).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a slider value still waiting to be sent, which would undo part of it", async () => {
+    const { headset, sent } = await connected();
+    headset.change(slider, 10);
+    headset.change(slider, 20);
+    await headset.apply({ volume: 70 });
+    await settle(1000);
+    expect(sent).toEqual([["volume", 10]]);
+    expect(headset.values.volume).toBe(70);
+  });
+
+  it("reports an engine that is not there, and a Canal that is not", async () => {
+    const { bridge, headset } = await connected();
+    bridge.apply.mockResolvedValueOnce({ ok: false, error: "no engine" });
+    expect(await headset.apply({ spatial: true })).toBe("no engine");
+    bridge.apply.mockRejectedValueOnce(new TypeError("failed to fetch"));
+    expect(await headset.apply({ spatial: true })).toBe("Could not reach Canal.");
+    expect(headset.applying).toBe(false);
+  });
+});
 
 describe("reading", () => {
   it("shows what Canal reports, including what could not be read", async () => {
@@ -193,6 +249,16 @@ describe("the ladder", () => {
     expect(bridge.set).toHaveBeenLastCalledWith("mic_eq", true);
   });
 
+  it("sends no profile while slowed or held", async () => {
+    for (const level of [1, 3]) {
+      const { headset, bridge } = await onTheLadder(level, 1200);
+      await headset.apply({ spatial: false });
+      expect(bridge.apply).not.toHaveBeenCalled();
+      await settle(1200);
+      await headset.apply({ spatial: false });
+      expect(bridge.apply).toHaveBeenCalledOnce();
+    }
+  });
   it("locks everything while held, then lets go", async () => {
     const { bridge, headset } = await onTheLadder(3, 8000);
     expect(headset.held).toBe(8000);
