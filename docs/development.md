@@ -34,6 +34,22 @@ These tests start Canal with `--no-device`, which makes it refuse to open the he
 THX engine. No test can change a real headset's settings, even by accident. Keep it that way:
 a test that needs the hardware does not belong in `cargo test`.
 
+## Running it from source
+
+```powershell
+. .\env.ps1
+cd bridge
+cargo build --release
+.\target\x86_64-pc-windows-gnullvm\release\canal.exe
+```
+
+Open <http://127.0.0.1:47821/> for the built-in test page, which has a control for everything
+Canal can change. `canalctl.exe` is a small command-line tool for scripting and debugging. A
+Canal started by hand only talks to the hosted web app if you name it:
+`--allow-origin https://edisonthedev.github.io`. To let a web page of your own use it, start
+Canal with `--allow-origin https://<your site>` (see [security](security.md)). Running the web
+app itself is described under [Web app](#web-app).
+
 ## One-command quality check
 
 ```powershell
@@ -240,9 +256,10 @@ as the wait runs out, the others are dimmed, and a click on one of them only tug
 The CANAL name top left opens a small card: Canal's version, the web app's, a link to the
 changelog, "Report a bug" and "Copy details". The card works when nothing is connected, since that
 is when people most need to report something. The web app's version is the commit it was built
-from (`scripts/build-id.mjs`, shown as "dev" without git). Until the project has a `CHANGELOG.md`,
-the changelog link goes to the GitHub releases. "Report a bug" opens a new issue and copies the
-details first, so they can be pasted into it.
+from (`scripts/build-id.mjs`, shown as "dev" without git). The changelog link goes to
+`CHANGELOG.md` on GitHub. "Report a bug" opens a new issue from the bug report form
+(`.github/ISSUE_TEMPLATE/bug_report.yml`) and copies the details first, so they can be pasted
+into it.
 
 The details are plain lines, and a line is left out when it is not known:
 
@@ -271,8 +288,8 @@ key), to see that the copied details hold neither.
 
 ## Releasing
 
-1. Set the version in `bridge/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and merge to
-   `main`.
+1. Set the version in `bridge/Cargo.toml`, run `cargo build` so `Cargo.lock` follows, add the
+   release to `CHANGELOG.md` (rename "Unreleased" and give it the date), and merge to `main`.
 2. Tag that commit `v<version>` and push the tag.
 3. The release workflow tests and builds Canal, installs and removes the installer on a clean
    machine, and drafts a release. Read the draft, then publish it.
