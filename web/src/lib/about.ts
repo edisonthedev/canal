@@ -3,9 +3,10 @@
  * and the error is scrubbed first: a bug report must not carry a folder, a user name or a key.
  */
 
-/** Where "Changelog" goes. Points at the releases until the project has a CHANGELOG.md. */
-export const CHANGELOG = "https://github.com/edisonthedev/canal/releases";
-export const REPORT = "https://github.com/edisonthedev/canal/issues/new";
+/** Where "Changelog" goes. */
+export const CHANGELOG = "https://github.com/edisonthedev/canal/blob/main/CHANGELOG.md";
+/** The bug report form, which asks for what "Copy details" puts on the clipboard. */
+export const REPORT = "https://github.com/edisonthedev/canal/issues/new?template=bug_report.yml";
 
 /** The commit this copy of the app was built from, set by the build (`vite.config.ts`). */
 export const BUILD = typeof __APP_BUILD__ === "string" ? __APP_BUILD__ : "dev";
